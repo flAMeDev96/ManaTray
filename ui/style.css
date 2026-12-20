@@ -1,0 +1,525 @@
+/* Farben angelehnt an Windows 11 (dunkles Design). Die Akzentfarbe kommt aus
+   Windows (main.js setzt --sys-accent-…); ohne sie gilt das Windows-Standardblau. */
+:root {
+  --bg: #202020;
+  --card: #2b2b2b;
+  --border: #3a3a3a;
+  --text: #ffffff;
+  --muted: #a8a8a8;
+  --track: #454545;
+  --accent: var(--sys-accent-on-dark, #60cdff);
+  --on-accent: var(--sys-on-accent-on-dark, #000000);
+  /* Durchscheinender Modus (Klasse .translucent): Tönung über dem Acrylic-Effekt. */
+  --tint: rgba(32, 32, 32, 0.68);
+  --layer: rgba(255, 255, 255, 0.055);
+  --layer-border: rgba(255, 255, 255, 0.08);
+  --green: #4cc978;
+  --amber: #f0be3c;
+  --red: #e85454;
+  --gray: #969ba5;
+
+  /* Markenfarben je Anbieter. --brand färbt Streifen und Balken. */
+  --brand-claude: #d97757;
+  --brand-antigravity: linear-gradient(90deg, #4285f4, #9b72cb 60%, #d96570);
+  --brand-antigravity-solid: #8f8cf0;
+  --brand-huggingface: #ffd21e;
+  --brand-chatgpt: #10a37f;
+  --brand-magnific: #c86bfa;
+  --brand-copilot: #a371f7;
+  --brand-zai: #5b8def;
+  --brand-minimax: #f2456c;
+  --brand-kimi: #4fc3f7;
+  --brand-mistral: #fa6a1f;
+  --brand-elevenlabs: #c9c9c9;
+  --brand-deepl: #3aa0e6;
+  --brand-default: #8b919c;
+  color-scheme: dark;
+}
+
+/* Helles Schema. Welches gilt, entscheidet theme.js über data-theme am <html>:
+   "Wie Windows" folgt der Systemeinstellung, "Hell"/"Dunkel" erzwingen es. */
+:root[data-theme="light"] {
+  --bg: #f3f3f3;
+  --card: #fbfbfb;
+  --border: #e5e5e5;
+  --text: #1a1a1a;
+  --muted: #5f5f5f;
+  --track: #dcdcdc;
+  --accent: var(--sys-accent-on-light, #005fb8);
+  --on-accent: var(--sys-on-accent-on-light, #ffffff);
+  --tint: rgba(243, 243, 243, 0.72);
+  --layer: rgba(255, 255, 255, 0.62);
+  --layer-border: rgba(0, 0, 0, 0.07);
+  --green: #2e9e58;
+  --amber: #c98f0a;
+  --red: #cf3b3b;
+  --gray: #8b919c;
+  /* Auf Weiß etwas kräftiger, damit Gelb und Orange lesbar bleiben. */
+  --brand-claude: #c96442;
+  --brand-antigravity-solid: #6f6ad8;
+  --brand-huggingface: #e0a800;
+  --brand-chatgpt: #0d8a6b;
+  --brand-magnific: #9b3fd6;
+  --brand-copilot: #8250df;
+  --brand-zai: #2f5be0;
+  --brand-minimax: #d42a52;
+  --brand-kimi: #0a8fc7;
+  --brand-mistral: #e05300;
+  --brand-elevenlabs: #3a3a3a;
+  --brand-deepl: #0f2b46;
+  color-scheme: light;
+}
+
+/* --- Einstellungen ---------------------------------------------------- */
+.section-title {
+  margin: 6px 0 -2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.section-title:first-child { margin-top: 0; }
+
+/* Drei Schalter nebeneinander (Wie Windows / Hell / Dunkel).
+   `.card.segmented` statt `.segmented`: zwei Klassen sind spezifischer als die
+   spätere `.card`-Regel, sonst würde deren Innenabstand gewinnen. */
+.card.segmented { display: flex; gap: 4px; padding: 4px; }
+/* Einstellungskarten ohne farbigen Randstreifen. */
+.card.segmented::before, .card.order-hint::before { display: none; }
+.segmented label {
+  position: relative;
+  flex: 1;
+  text-align: center;
+  padding: 6px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
+/* Gewählte Option: leicht in Akzentfarbe hinterlegt, mit Akzent-Strich unten
+   (wie die Auswahlleisten in Windows 11). */
+.segmented label:has(input:checked) {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); }
+
+.card.order-hint { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.order-hint p { flex: 1; margin: 0; }
+.small-button {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.small-button:hover { border-color: var(--muted); }
+
+/* --- Drag & Drop der Karten ------------------------------------------ */
+/* Gegriffen wird am Kartenkopf, und nur wenn es mindestens zwei Karten gibt. */
+#cards.sortable > .card .card-head { cursor: grab; }
+#cards > .card.dragging { opacity: 0.45; }
+
+/* Pfeile hoch/runter in der Anbieterliste (Tastatur-Alternative zum Ziehen). */
+.move-buttons { display: flex; gap: 2px; flex-shrink: 0; }
+.move-buttons .move {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.move-buttons .move:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+.move-buttons .move:disabled { opacity: 0.3; cursor: default; }
+
+/* Das SVG mit den Symbol-Definitionen selbst ist unsichtbar. */
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* Pro Karte eine Markenfarbe; die Klasse setzt main.js (brand-<provider-id>).
+   `.card.brand-…` (zwei Klassen) ist spezifischer als `.card` allein und gewinnt
+   deshalb, egal wo die Regeln in der Datei stehen. Standardfarbe: siehe `.card`. */
+.card.brand-claude { --brand: var(--brand-claude); --brand-solid: var(--brand-claude); }
+.card.brand-antigravity { --brand: var(--brand-antigravity); --brand-solid: var(--brand-antigravity-solid); }
+.card.brand-huggingface { --brand: var(--brand-huggingface); --brand-solid: var(--brand-huggingface); }
+.card.brand-magnific { --brand: var(--brand-magnific); --brand-solid: var(--brand-magnific); }
+.card.brand-chatgpt { --brand: var(--brand-chatgpt); --brand-solid: var(--brand-chatgpt); }
+.card.brand-copilot { --brand: var(--brand-copilot); --brand-solid: var(--brand-copilot); }
+.card.brand-zai { --brand: var(--brand-zai); --brand-solid: var(--brand-zai); }
+.card.brand-minimax { --brand: var(--brand-minimax); --brand-solid: var(--brand-minimax); }
+.card.brand-kimi { --brand: var(--brand-kimi); --brand-solid: var(--brand-kimi); }
+.card.brand-mistral { --brand: var(--brand-mistral); --brand-solid: var(--brand-mistral); }
+.card.brand-elevenlabs { --brand: var(--brand-elevenlabs); --brand-solid: var(--brand-elevenlabs); }
+.card.brand-deepl { --brand: var(--brand-deepl); --brand-solid: var(--brand-deepl); }
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  /* Weicher Wechsel, wenn der Acrylic-Effekt ein- oder ausgeschaltet wird. */
+  transition: background-color 0.2s ease;
+  color: var(--text);
+  font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  user-select: none;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+/* Rahmen und abgerundete Ecken zeichnet Windows 11 selbst (Fensterschatten). */
+
+/* Durchscheinend wie die Windows-Flyouts: Hintergrund nur getönt (dahinter liegt
+   der Acrylic-Effekt), Karten als leicht aufgehellte Ebene. */
+/* Tönung nur einmal (am body); doppelt getönt wäre es fast deckend. */
+:root.translucent { background: transparent; }
+:root.translucent body { background: var(--tint); }
+:root.translucent .move-buttons .move { border-color: var(--layer-border); }
+:root.translucent .card { background: var(--layer); border-color: var(--layer-border); }
+:root.translucent .icon-button,
+:root.translucent .small-button,
+:root.translucent .auth-row button,
+:root.translucent .empty button { background: var(--layer); border-color: var(--layer-border); }
+:root.translucent .auth input { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 8px;
+}
+
+h1 { font-size: 15px; font-weight: 600; margin: 0; }
+h2 { font-size: 14px; font-weight: 600; margin: 0; }
+p { margin: 0; }
+
+.muted { color: var(--muted); font-size: 12px; }
+
+.header-buttons { display: flex; gap: 6px; }
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+.icon-button:hover { border-color: var(--muted); }
+.icon-button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#refresh.spinning { color: var(--accent); }
+/* Tastaturfokus überall in der Akzentfarbe (wie in Windows). */
+button:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#refresh:disabled { cursor: default; opacity: 0.7; }
+#refresh.spinning svg { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Beide Ansichten (Hauptansicht und Anmelde-Menü) füllen den Rest und scrollen. */
+.view {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.view[hidden] { display: none; }
+
+/* Statusliste im Anmelde-Menü */
+#provider-list { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.card.provider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 13px;
+}
+.provider-row .name { font-weight: 600; }
+.provider-row .state { margin-left: auto; text-align: right; font-size: 12px; }
+.state-ok { color: var(--green); }
+.state-error { color: var(--red); }
+.state-missing, .state-pending { color: var(--muted); }
+.hint { flex-shrink: 0; font-size: 11px; }
+.empty button {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+#cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card {
+  --brand: var(--brand-default);
+  --brand-solid: var(--brand-default);
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 12px 12px 15px;
+  /* Für den abgerundeten Farbstreifen. Achtung: Damit dürfte die Karte im
+     Flex-Layout schrumpfen, deshalb flex-shrink: 0 (Karten nie quetschen, lieber scrollen). */
+  overflow: hidden;
+  flex-shrink: 0;
+}
+#cards { flex-shrink: 0; }
+/* Farbiger Streifen am linken Kartenrand (bei Antigravity als Verlauf). */
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--brand);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--brand-solid) 16%, transparent);
+  /* Farbe für Symbole mit `currentColor` (Claude, Magnific, ChatGPT). */
+  color: var(--brand-solid);
+  font-size: 14px;
+  line-height: 1;
+}
+.icon svg { width: 16px; height: 16px; }
+.plan {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand-solid) 45%, transparent);
+  color: var(--brand-solid);
+  font-size: 11px;
+}
+.plan:empty { display: none; }
+
+.group + .group { margin-top: 10px; }
+
+/* Aufklappbare Gruppe (z. B. Fremdmodelle in Antigravity) */
+.group.collapsible > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.group.collapsible > summary::-webkit-details-marker { display: none; }
+/* Eigener Pfeil, dreht sich beim Aufklappen. */
+.group.collapsible > summary::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform 0.15s ease;
+}
+.group.collapsible[open] > summary::before { transform: rotate(90deg); }
+.group.collapsible > summary .group-name { margin-bottom: 0; }
+.group.collapsible > summary .group-summary { margin-left: auto; font-size: 12px; }
+.group.collapsible[open] > summary { margin-bottom: 4px; }
+.group-name {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.window + .window { margin-top: 6px; }
+.window-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.percent { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.bar {
+  height: 6px;
+  margin: 3px 0 2px;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}
+.bar.unknown {
+  background: repeating-linear-gradient(45deg, var(--track) 0 6px, transparent 6px 12px);
+}
+
+/* Normal in Markenfarbe, bei wenig Rest Warnfarbe (Schwellen in main.js). */
+.level-ok { background: var(--brand); }
+.level-amber { background: var(--amber); }
+.level-red { background: var(--red); }
+.percent.level-amber-text { color: var(--amber); }
+.percent.level-red-text { color: var(--red); }
+
+.reset { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.updated { margin-top: 10px; font-size: 11px; }
+
+.banner {
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+.banner.error {
+  background: color-mix(in srgb, var(--red) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+}
+#config-error { margin: 0 14px 8px; }
+
+.auth { font-size: 12px; }
+.auth[hidden] { display: none; }
+.auth summary { cursor: pointer; color: var(--muted); }
+.auth summary::marker { color: var(--brand-solid); }
+.auth p { margin: 6px 0; }
+.auth code { font-size: 11px; }
+.auth input:focus { border-color: var(--accent); outline: none; box-shadow: inset 0 -2px 0 var(--accent); }
+.auth input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+}
+.auth-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.auth-row button { flex-shrink: 0; }
+.auth-row button:disabled { opacity: 0.6; cursor: default; }
+/* Status (auch lange Fehlermeldungen) in eigener Zeile unter den Buttons. */
+.auth-row .status { flex-basis: 100%; }
+.auth-row button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.auth-row button:hover { border-color: var(--muted); }
+/* "Speichern" als Hauptaktion in der Akzentfarbe (wie Windows-Schaltflächen). */
+.auth-row button.save,
+:root.translucent .auth-row button.save {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.auth-row button.save:hover { filter: brightness(1.08); }
+
+.empty { color: var(--muted); text-align: center; padding: 24px 0; }
+
+/* Anbieterzeilen mit Anmelde-Karte: anklickbar (öffnet die Karte). */
+.card.provider-row.clickable { cursor: pointer; }
+.card.provider-row.clickable:hover { border-color: var(--accent); }
+/* Name in der Anbieterzeile als Button: sieht aus wie Text, ist aber per Tastatur bedienbar. */
+.name-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* --- "Wie Taskleiste": ganzes Panel in der Farbe der Taskleiste ------------
+   theme.js setzt data-taskbar und --taskbar-bg. Alle Flächen werden daraus
+   gemischt: Karten etwas heller (dunkle Leiste) bzw. weißer (helle Leiste),
+   Linien und Balkenspur kontrastreicher. `color-mix` rechnet das im Browser. */
+:root[data-taskbar] {
+  --bg: var(--taskbar-bg);
+  --tint: color-mix(in srgb, var(--taskbar-bg) 80%, transparent);
+}
+/* Dunkle oder farbige Leiste: Karten etwas *dunkler* als die Leiste, damit die
+   Markenfarben (Balken, Symbole, Plan) auch auf einer kräftigen Akzentfarbe lesbar
+   bleiben; Ränder etwas heller als Abgrenzung. */
+:root[data-taskbar][data-theme="dark"] {
+  --card: color-mix(in srgb, var(--taskbar-bg) 68%, #000000);
+  --border: color-mix(in srgb, var(--taskbar-bg) 82%, #ffffff);
+  --track: color-mix(in srgb, var(--taskbar-bg) 45%, #000000);
+  --muted: color-mix(in srgb, #ffffff 78%, var(--taskbar-bg));
+  --layer: rgba(0, 0, 0, 0.28);
+  --layer-border: rgba(255, 255, 255, 0.14);
+}
+:root[data-taskbar][data-theme="light"] {
+  --card: color-mix(in srgb, var(--taskbar-bg) 40%, #ffffff);
+  --border: color-mix(in srgb, var(--taskbar-bg) 85%, #000000);
+  --track: color-mix(in srgb, var(--taskbar-bg) 82%, #000000);
+  --muted: color-mix(in srgb, #000000 62%, var(--taskbar-bg));
+}
+
+/* Schnellwege zur Anmeldung */
+.quick-action,
+.login-button {
+  padding: 4px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.quick-action { margin: 2px 0 6px; }
+.quick-action:hover, .login-button:hover { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+.login-control { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.banner .login-control { margin-top: 6px; }
+/* In der Anbieterliste: Login-Knopf/Hinweis in eigener Zeile unter Name und Status. */
+.card.provider-row { flex-wrap: wrap; }
+.provider-row .login-control, .provider-row .login-note { order: 10; flex-basis: 100%; padding-left: 30px; }
+.login-note { font-size: 11px; }

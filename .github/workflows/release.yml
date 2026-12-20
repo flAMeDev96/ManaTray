@@ -1,0 +1,68 @@
+# Baut bei einem Versions-Tag (z. B. v0.1.0) den Installer und legt einen
+# Release-Entwurf an. Veröffentlicht wird er erst von Hand auf GitHub.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write # nur dieser Job darf den Release-Entwurf anlegen
+    env:
+      # Tag nie direkt in ein Skript einsetzen (Befehls-Einschleusung über den
+      # Tag-Namen), sondern als Umgebungsvariable lesen und prüfen.
+      TAG_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Tag und Version prüfen
+        run: |
+          if ($env:TAG_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "Ungültiger Tag: $env:TAG_NAME" }
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tauri = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$cargo" -ne $env:TAG_NAME -or "v$tauri" -ne $env:TAG_NAME) {
+            throw "Tag $env:TAG_NAME passt nicht zu Cargo.toml ($cargo) / tauri.conf.json ($tauri)"
+          }
+
+      - name: Rust installieren
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+
+      - name: Tauri CLI installieren
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # Jede Prüfung als eigener Schritt: In einem mehrzeiligen Schritt würde nur
+      # der Exit-Code des letzten Befehls zählen.
+      - name: Formatierung
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+
+      - name: Installer bauen
+        # Gleiches Skript wie lokal: entfernt Build-Pfade aus dem Programm.
+        run: .\tools\build-release.ps1
+
+      - name: Release-Entwurf anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installers = @(Get-ChildItem target\release\bundle\nsis\*-setup.exe)
+          if ($installers.Count -ne 1) { throw "Erwartet genau einen Installer, gefunden: $($installers.Count)" }
+          $installer = $installers[0]
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
+          gh release create $env:TAG_NAME $installer.FullName --verify-tag --draft `
+            --repo $env:GITHUB_REPOSITORY `
+            --title "ManaTray $env:TAG_NAME" `
+            --notes "SHA-256 ($($installer.Name)): $hash"
+          if ($LASTEXITCODE -ne 0) { throw "gh release create fehlgeschlagen" }

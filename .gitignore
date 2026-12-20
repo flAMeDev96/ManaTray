@@ -1,0 +1,10 @@
+/target/
+/gen/schemas/
+/icons/drafts/
+
+# Persönliche Arbeitsanweisungen, nicht veröffentlichen
+/CLAUDE.md
+
+# Lokale Entwurfs-/Vorschaudateien (Symbolauswahl), nicht veröffentlichen
+/tools/icon-preview-*.html
+/tools/icon-sheet.ps1
