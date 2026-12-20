@@ -1,7 +1,7 @@
-//! Konfiguration aus `%APPDATA%\ManaTray\config.toml`.
+//! Configuration loaded from `%APPDATA%\ManaTray\config.toml`.
 //!
-//! Fehlt die Datei, wird sie mit Standardwerten (und Kommentaren) angelegt,
-//! in der Sprache von Windows.
+//! If the file is missing, it is created with default values (and comments)
+//! in the Windows display language.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,20 +9,20 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// `#[serde(default)]` heißt: fehlt ein Feld in der TOML-Datei,
-/// nimmt serde den Wert aus `Default::default()` (siehe `impl Default` unten).
+/// `#[serde(default)]` means: if a field is missing in the TOML file,
+/// serde takes the value from `Default::default()` (see `impl Default` below).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Sprache: "auto" (wie Windows), "de" oder "en". Fehlt = "auto".
+    /// Language: "auto" (follow Windows), "de", or "en". Omitted = "auto".
     pub language: Option<String>,
-    /// Abfrage-Intervall in Minuten.
+    /// Refresh interval in minutes.
     pub refresh_minutes: u64,
-    /// Pro Provider-ID ein Abschnitt `[providers.<id>]`.
+    /// One `[providers.<id>]` section per provider ID.
     pub providers: BTreeMap<String, ProviderConfig>,
-    /// Sicherheitsmodus, wenn die Datei kaputt ist: Dann wissen wir nicht, welche
-    /// Anbieter bewusst ausgeschaltet waren, und fragen lieber keinen ab.
-    /// `#[serde(skip)]`: steht nie in der Datei, wird nur im Programm gesetzt.
+    /// Safe mode when the file is broken: we cannot tell which providers were
+    /// intentionally disabled, so we prefer not to query any of them.
+    /// `#[serde(skip)]`: never in the file, only set in code.
     #[serde(skip)]
     pub all_disabled: bool,
 }
@@ -30,39 +30,39 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ProviderConfig {
-    /// `None` = nicht angegeben, dann gilt der Standard des Providers.
+    /// `None` = not specified, so the provider's default applies.
     pub enabled: Option<bool>,
-    /// Region für Anbieter mit getrennten Servern (z. B. z.ai: "global" oder "china").
+    /// Region for providers with separate servers (e.g. z.ai: "global" or "china").
     pub region: Option<String>,
-    /// Abo-Stufe, wo die API sie nicht selbst meldet (GitHub Copilot: "pro", "pro+", "max").
+    /// Subscription tier where the API does not report it (GitHub Copilot: "pro", "pro+", "max").
     pub plan: Option<String>,
-    /// Monatliches Kontingent von Hand (überschreibt den Wert aus `plan`).
+    /// Manual monthly quota (overrides the value derived from `plan`).
     pub monthly_limit: Option<f64>,
-    /// Nur für ChatGPT: mehrere Konten/Workspaces, eine Karte pro Eintrag
-    /// (`[[providers.chatgpt.accounts]]`). Leer = eine Karte aus der normalen
-    /// Codex-Anmeldung.
+    /// ChatGPT only: multiple accounts/workspaces, one card per entry
+    /// (`[[providers.chatgpt.accounts]]`). Empty = one card from the regular
+    /// Codex login.
     pub accounts: Vec<ChatGptAccount>,
 }
 
-/// Eine ChatGPT-Karte. Enthält keine Geheimnisse: Die Anmeldung liegt in der
-/// Codex CLI (`auth.json` im jeweiligen Codex-Ordner).
+/// A ChatGPT card. Contains no secrets: credentials live in the
+/// Codex CLI (`auth.json` in the respective Codex directory).
 ///
-/// `deny_unknown_fields`: Ein Tippfehler wie `workspace = …` statt `workspace_id`
-/// macht die Datei ungültig (Fehlermeldung im Panel), statt still ignoriert zu
-/// werden – sonst zeigte die Karte unbemerkt einen anderen Workspace.
+/// `deny_unknown_fields`: a typo like `workspace = ...` instead of `workspace_id`
+/// invalidates the file (error shown in the panel) instead of being silently
+/// ignored – otherwise the card would quietly show a different workspace.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatGptAccount {
-    /// Anzeigename der Karte, z. B. "Firma A".
+    /// Display name of the card, e.g. "Company A".
     pub name: String,
-    /// Einzelne Karte abschalten (`enabled = false`). Fehlt = an.
+    /// Disable an individual card (`enabled = false`). Omitted = enabled.
     pub enabled: Option<bool>,
-    /// Codex-Ordner dieser Anmeldung (wie `CODEX_HOME`). Leer = Standard
+    /// Codex directory for this login (like `CODEX_HOME`). Empty = default
     /// (`%USERPROFILE%\.codex`).
     pub codex_home: Option<std::path::PathBuf>,
-    /// Workspace, dessen Kontingent diese Karte zeigt. Leer = der Workspace,
-    /// mit dem die Anmeldung erstellt wurde. IDs zeigt
-    /// `manatray --list-chatgpt-workspaces`.
+    /// Workspace whose quota this card displays. Empty = the workspace
+    /// this login was created with. Run `manatray --list-chatgpt-workspaces`
+    /// to list IDs.
     pub workspace_id: Option<String>,
 }
 
@@ -77,12 +77,12 @@ impl Default for Config {
     }
 }
 
-/// Erlaubter Bereich für das Abfrage-Intervall: 1 Minute bis 1 Tag.
+/// Allowed range for the refresh interval: 1 minute to 1 day.
 const MIN_MINUTES: u64 = 1;
 const MAX_MINUTES: u64 = 24 * 60;
 
 impl Config {
-    /// Ist der Provider eingeschaltet? Ohne Eintrag gilt `default`.
+    /// Whether the provider is enabled. Falls back to `default` if unset.
     pub fn is_enabled(&self, id: &str, default: bool) -> bool {
         if self.all_disabled {
             return false;
@@ -93,8 +93,8 @@ impl Config {
             .unwrap_or(default)
     }
 
-    /// Intervall in Minuten, auf den erlaubten Bereich begrenzt
-    /// (verhindert auch einen Überlauf bei absurd großen Werten).
+    /// Refresh interval in minutes, clamped to the allowed range
+    /// (also prevents overflow for absurdly large values).
     pub fn refresh_minutes(&self) -> u64 {
         self.refresh_minutes.clamp(MIN_MINUTES, MAX_MINUTES)
     }
@@ -125,7 +125,7 @@ enabled = true
 enabled = true
 
 [providers.magnific]
-# Credits des Abos; API-Key im Anmelde-Menü eintragen
+# Credits des Abos (experimentell); API-Key im Panel eintragen
 enabled = true
 
 # Weitere Anbieter: API-Key im Panel unter Einstellungen → Anmeldungen eintragen.
@@ -195,7 +195,7 @@ enabled = true
 enabled = true
 
 [providers.magnific]
-# Subscription credits; enter your API key in the panel
+# Subscription credits (experimental); enter your API key in the panel
 enabled = true
 
 # More providers: enter the API key in the panel under Settings → Sign-ins.
@@ -244,20 +244,20 @@ enabled = true
 # workspace_id = "00000000-0000-0000-0000-000000000000"
 "#;
 
-/// Pfad der Konfigurationsdatei.
+/// Path to the configuration file.
 pub fn config_path() -> PathBuf {
-    // `dirs::config_dir()` ist unter Windows %APPDATA% (Roaming).
+    // On Windows, `dirs::config_dir()` returns %APPDATA% (Roaming).
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ManaTray")
         .join("config.toml")
 }
 
-/// Lädt die Konfiguration und stellt die Sprache ein. Bei einem Fehler startet
-/// die App trotzdem, aber im Sicherheitsmodus ohne Abfragen – und mit einer
-/// Fehlermeldung fürs Panel.
+/// Loads the configuration and sets the language. On error, the app still
+/// starts, but in safe mode without making requests – and with an error
+/// message for the panel.
 pub fn load() -> (Config, Option<String>) {
-    // Erst die Systemsprache, damit schon Ladefehler in der richtigen Sprache entstehen.
+    // Set the system language first so load errors are already in the right language.
     crate::i18n::set(crate::i18n::system());
     match try_load() {
         Ok(cfg) => {
@@ -285,7 +285,7 @@ fn try_load() -> Result<Config> {
             std::fs::create_dir_all(dir)
                 .with_context(|| tr!("Ordner {} anlegen", "create folder {}", dir.display()))?;
         }
-        // Neue Datei mit Kommentaren in der Sprache von Windows.
+        // Create the file with comments in the Windows display language.
         let template = match crate::i18n::system() {
             crate::i18n::Lang::De => DEFAULT_CONFIG_DE,
             crate::i18n::Lang::En => DEFAULT_CONFIG_EN,
@@ -295,7 +295,7 @@ fn try_load() -> Result<Config> {
     }
     let text = std::fs::read_to_string(&path)
         .with_context(|| tr!("{} lesen", "read {}", path.display()))?;
-    // `map_err` ersetzt den Fehler durch unsere eigene Beschreibung (siehe unten).
+    // `map_err` replaces the error with our own description (see below).
     toml::from_str(&text).map_err(|err| {
         anyhow::anyhow!(tr!(
             "{} ist ungültig ({})",
@@ -306,12 +306,12 @@ fn try_load() -> Result<Config> {
     })
 }
 
-/// Fehlerbeschreibung ohne Dateiinhalt: Die normale Meldung von `toml` zitiert
-/// die fehlerhafte Zeile – stünde dort versehentlich ein Token, landete es im
-/// Panel. Wir nennen nur Zeile/Spalte und die Meldung, falls sie keinen Wert zitiert.
+/// Error description without file contents: `toml`'s default message quotes
+/// the offending line – if a token were accidentally placed there, it would
+/// end up in the panel. Report only line/column and the message if it quotes no value.
 fn describe_toml_error(err: &toml::de::Error, text: &str) -> String {
     let position = err.span().map(|span| {
-        // `get(..)` statt `[..]`: kein Absturz, falls die Position nicht passt.
+        // `get(..)` instead of `[..]`: no panic if the position doesn't match.
         let before = text.get(..span.start).unwrap_or("");
         let line = before.matches('\n').count() + 1;
         let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
@@ -320,7 +320,7 @@ fn describe_toml_error(err: &toml::de::Error, text: &str) -> String {
             "line {line}, column {column}"
         )
     });
-    // Feldnamen stehen in `…`, Werte in "…": Meldungen mit Werten nicht übernehmen.
+    // Field names are in backticks, values in quotes: omit messages that quote values.
     let message = err.message().trim();
     let message = if message.contains('"') || message.contains('\'') {
         trs!("ungültiger Wert", "invalid value").to_string()
@@ -333,10 +333,10 @@ fn describe_toml_error(err: &toml::de::Error, text: &str) -> String {
     }
 }
 
-/// Speichert die Sprache ("auto", "de", "en") in der Konfigurationsdatei.
+/// Saves the language setting ("auto", "de", "en") to the configuration file.
 ///
-/// `toml_edit` ändert nur diesen einen Wert und lässt Kommentare, Reihenfolge
-/// und Formatierung der Datei stehen (anders als `toml`, das alles neu schreiben würde).
+/// `toml_edit` updates only this single value while preserving comments, key order,
+/// and formatting (unlike `toml`, which would rewrite the entire file).
 pub fn save_language(setting: &str) -> Result<()> {
     let path = config_path();
     let text = match std::fs::read_to_string(&path) {
@@ -350,7 +350,7 @@ pub fn save_language(setting: &str) -> Result<()> {
             return Err(err).with_context(|| tr!("{} lesen", "read {}", path.display()));
         }
     };
-    // `map_err` statt `with_context`: Die Parser-Meldung zitiert Dateiinhalt.
+    // `map_err` instead of `with_context`: the parser message quotes file contents.
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|_| anyhow::anyhow!(tr!("{} ist ungültig", "{} is invalid", path.display())))?;
@@ -359,20 +359,20 @@ pub fn save_language(setting: &str) -> Result<()> {
         .with_context(|| tr!("{} schreiben", "write {}", path.display()))
 }
 
-/// Schreibt erst in eine Nachbardatei und ersetzt dann das Original in einem
-/// Schritt. Bricht etwas ab (Absturz, voller Datenträger), bleibt die alte Datei
-/// vollständig – statt einer halb geschriebenen.
+/// Writes to a sibling temp file first and then replaces the original in one
+/// step. If anything fails (crash, full disk), the old file remains intact
+/// instead of being left half-written.
 pub(crate) fn write_atomic(path: &std::path::Path, content: &str) -> Result<()> {
     use std::io::Write;
-    // Temp-Datei neben dem Ziel: "<name>.tmp" (z. B. "config.toml.tmp", "panel.json.tmp").
+    // Temp file next to the target: "<name>.tmp" (e.g. "config.toml.tmp", "panel.json.tmp").
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(content.as_bytes())?;
-    // `sync_all`: wirklich auf die Platte schreiben, bevor wir umbenennen.
+    // `sync_all`: flush to disk before renaming.
     file.sync_all()?;
-    drop(file); // Datei schließen, sonst verweigert Windows das Umbenennen.
+    drop(file); // Close the file, otherwise Windows refuses the rename.
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn default_config_parses() {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG_DE).unwrap();
-        // Beide Vorlagen müssen gültig sein und dasselbe einstellen.
+        // Both templates must be valid and configure the same defaults.
         let en: Config = toml::from_str(DEFAULT_CONFIG_EN).unwrap();
         assert_eq!(en.language.as_deref(), Some("auto"));
         assert_eq!(en.providers.len(), cfg.providers.len());
@@ -417,10 +417,10 @@ mod tests {
             accounts[1].workspace_id.as_deref(),
             Some("0a1b2c3d-0000-4000-8000-0123456789ab")
         );
-        // Ein Abschnitt ohne `enabled` lässt ChatGPT eingeschaltet.
+        // A section without `enabled` keeps ChatGPT enabled.
         assert!(cfg.is_enabled("chatgpt", true));
 
-        // Tippfehler im Feldnamen: Datei ungültig statt still ignoriert.
+        // Typo in field name: file is invalid instead of silently ignored.
         let typo = toml::from_str::<Config>(
             r#"
             [[providers.chatgpt.accounts]]
@@ -438,19 +438,19 @@ mod tests {
         let err = toml::from_str::<Config>(text).unwrap_err();
         let described = describe_toml_error(&err, text);
         assert!(!described.contains("hf_geheim"), "{described}");
-        assert!(described.contains('4'), "Zeile fehlt: {described}");
+        assert!(described.contains('4'), "line missing: {described}");
     }
 
     #[test]
     fn safe_mode_and_interval_limits() {
-        // Kaputte Datei -> Sicherheitsmodus: kein Anbieter aktiv.
+        // Broken file -> safe mode: no provider active.
         let safe = Config {
             all_disabled: true,
             ..Config::default()
         };
         assert!(!safe.is_enabled("antigravity", true));
 
-        // Absurde Intervalle werden begrenzt, kein Überlauf.
+        // Absurd intervals are clamped with no overflow.
         let cfg: Config = toml::from_str("refresh_minutes = 18446744073709551615").unwrap();
         assert_eq!(cfg.refresh_minutes(), MAX_MINUTES);
         let cfg: Config = toml::from_str("refresh_minutes = 0").unwrap();

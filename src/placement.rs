@@ -1,29 +1,29 @@
-//! Wo das Panel steht.
+//! Where the panel is positioned.
 //!
-//! Zwei Arten:
-//! - **Flyout** (Standard): erscheint am Tray-Icon und versteckt sich, sobald man
-//!   woanders hinklickt – wie die Flyouts von Windows.
-//! - **Widget**: Hat man das Panel an der Titelzeile verschoben, bleibt es an dieser
-//!   Stelle offen, auch auf einem anderen Bildschirm, und erscheint beim nächsten
-//!   Start wieder dort. Die Stecknadel im Panel schaltet zurück auf Flyout.
+//! Two modes:
+//! - **Flyout** (default): appears by the tray icon and hides as soon as you
+//!   click elsewhere – just like Windows flyouts.
+//! - **Widget**: once dragged by the title bar, the panel stays open at that
+//!   spot, even on another monitor, and reappears there on the next launch.
+//!   The pin button in the panel switches back to flyout mode.
 //!
-//! Gespeichert wird nur die Position (physische Bildschirmkoordinaten, also echte
-//! Pixel im Gesamtbild aller Monitore) in `%APPDATA%\ManaTray\panel.json`.
+//! Only the position is saved (physical screen coordinates, i.e. real pixels
+//! across the combined virtual screen of all monitors) in `%APPDATA%\ManaTray\panel.json`.
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// Obere linke Ecke des Panels in physischen Pixeln.
+/// Top-left corner of the panel in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
     pub x: i32,
     pub y: i32,
 }
 
-/// Arbeitsbereich eines Monitors (ohne Taskleiste) in physischen Pixeln, dazu
-/// seine Skalierung (1.0 = 100 %, 1.5 = 150 % …).
+/// Work area of a monitor (excluding the taskbar) in physical pixels, plus
+/// its scale factor (1.0 = 100%, 1.5 = 150%, ...).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
     pub x: i32,
@@ -33,21 +33,21 @@ pub struct Area {
     pub scale: f64,
 }
 
-/// Höhe der Titelzeile in logischen Pixeln: Sie muss sichtbar bleiben, sonst
-/// ließe sich das Panel weder greifen noch die Stecknadel lösen.
+/// Height of the title bar in logical pixels: it must stay visible, otherwise
+/// the panel could neither be grabbed nor unpinned.
 pub const HEADER_HEIGHT: f64 = 56.0;
 
 fn path() -> PathBuf {
     crate::config::config_path().with_file_name("panel.json")
 }
 
-/// Gespeicherte Position, falls vorhanden und lesbar (sonst: Flyout).
+/// Saved position, if present and readable (otherwise: flyout).
 pub fn load() -> Option<Placement> {
     let text = std::fs::read_to_string(path()).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Speichert die Position; `None` löscht sie (zurück zum Flyout).
+/// Saves the position; `None` deletes it (back to flyout).
 pub fn save(placement: Option<Placement>) -> Result<()> {
     match placement {
         Some(p) => {
@@ -63,22 +63,25 @@ pub fn save(placement: Option<Placement>) -> Result<()> {
     }
 }
 
-/// Auf welchem der *jetzt* angeschlossenen Monitore liegt die Titelzeile des Panels
-/// so, dass man sie greifen kann? (Ganz in der Höhe, mindestens 120 logische Pixel
-/// in der Breite.) `None` – z. B. Laptop ohne den zweiten Bildschirm – heißt: Tray.
+/// Which of the *currently* connected monitors contains the panel's title bar
+/// so it can be grabbed? (Fully within height, at least 120 logical pixels
+/// in width.) `None` – e.g. laptop without its second display – means: tray.
 ///
-/// `width` ist logisch (wie in der App eingestellt) und wird mit der Skalierung des
-/// jeweiligen Monitors in physische Pixel umgerechnet: Ein 380 Pixel breites Panel
-/// ist auf einem 150-%-Monitor 570 echte Pixel breit.
+/// `width` is logical (as configured in the app) and converted to physical
+/// pixels using each monitor's scale factor: a 380-pixel-wide panel is
+/// 570 real pixels wide on a 150% monitor.
 pub fn fits(p: Placement, width: f64, monitors: &[Area]) -> Option<Area> {
     monitors.iter().copied().find(|m| {
         let w = (width * m.scale).round() as i32;
         let header = (HEADER_HEIGHT * m.scale).round() as i32;
         let min_visible = (120.0 * m.scale).round() as i32;
-        // `saturating_add`: kein Überlauf bei absurden Werten aus der Datei.
-        let visible_w = p.x.saturating_add(w).min(m.x + m.width) - p.x.max(m.x);
-        let header_inside = p.y >= m.y && p.y.saturating_add(header) <= m.y + m.height;
-        header_inside && visible_w >= min_visible
+        // Computed in i64: absurd values from the file (e.g. `i32::MIN`) cannot
+        // overflow there. `i64::from` widens without loss.
+        let (x, y) = (i64::from(p.x), i64::from(p.y));
+        let (mx, my) = (i64::from(m.x), i64::from(m.y));
+        let visible_w = (x + i64::from(w)).min(mx + i64::from(m.width)) - x.max(mx);
+        let header_inside = y >= my && y + i64::from(header) <= my + i64::from(m.height);
+        header_inside && visible_w >= i64::from(min_visible)
     })
 }
 
@@ -95,7 +98,7 @@ mod tests {
             height: 1040,
             scale: 1.0,
         };
-        // Zweiter Monitor links daneben mit 150 % (negative Koordinaten sind normal).
+        // Second monitor to the left at 150% (negative coordinates are normal).
         let left = Area {
             x: -2560,
             y: 0,
@@ -112,13 +115,26 @@ mod tests {
             fits(Placement { x: -2000, y: 300 }, 380.0, &monitors),
             Some(left)
         );
-        // Nur ein schmaler Rand sichtbar: zählt nicht.
+        // Only a narrow edge visible: does not count.
         assert_eq!(fits(Placement { x: 1880, y: 100 }, 380.0, &[main]), None);
-        // Titelzeile oberhalb des Bildschirms, nur der untere Teil sichtbar: zählt nicht.
+        // Title bar above the screen, only the lower part visible: does not count.
         assert_eq!(fits(Placement { x: 100, y: -400 }, 380.0, &[main]), None);
-        // Monitor abgesteckt: Position liegt im Nichts.
+        // Monitor unplugged: position is in empty space.
         assert_eq!(fits(Placement { x: -2000, y: 300 }, 380.0, &[main]), None);
-        // Absurde Werte aus der Datei: kein Überlauf, einfach "passt nicht".
+        // Far left of a monitor that starts right of 0: no overflow either.
+        let right = Area { x: 1920, ..main };
+        assert_eq!(
+            fits(
+                Placement {
+                    x: i32::MIN,
+                    y: 100
+                },
+                380.0,
+                &[right]
+            ),
+            None
+        );
+        // Absurd values from the file: no overflow, simply "does not fit".
         assert_eq!(
             fits(
                 Placement {

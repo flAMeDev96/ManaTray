@@ -1,26 +1,25 @@
-// Farbschema: "system" (wie die Taskleiste), "light" oder "dark".
-// Läuft vor dem Zeichnen (ohne defer eingebunden), damit nichts kurz in der
-// falschen Farbe aufblitzt. Die Wahl liegt im localStorage des Panels.
+// Color scheme: "system" (matches the taskbar), "light", or "dark".
+// Runs before first paint (loaded without defer) so nothing briefly flashes
+// in the wrong color. The choice is stored in the panel's localStorage.
 //
-// Ergebnis ist ein Attribut am <html>-Element: data-theme="light" oder "dark".
-// style.css richtet sich nur nach diesem Attribut.
+// Result is an attribute on the <html> element: data-theme="light" or "dark".
+// style.css only keys off this attribute.
 (function () {
   const KEY = "manatray.theme";
   const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 
-  // Aktuelle Wahl im Arbeitsspeicher. localStorage ist nur die Ablage: Kann es
-  // nicht gelesen/geschrieben werden, funktioniert die Umschaltung trotzdem
-  // (nur eben nicht über einen Neustart hinweg).
+  // Current choice in memory. localStorage is only for persistence: if it cannot
+  // be read/written, switching still works (just not across restarts).
   let choice = "system";
   try {
     const value = localStorage.getItem(KEY);
     if (value === "light" || value === "dark") choice = value;
   } catch {
-    // Speicher nicht verfügbar: bei "Wie Windows" bleiben.
+    // Storage unavailable: stay on "Match Windows".
   }
 
-  // Taskleiste (von Rust, siehe main.js applyLook): Farbe und ob sie hell ist.
-  // Bis die erste Meldung da ist, gilt der App-Modus von Windows.
+  // Taskbar (from Rust, see main.js applyLook): color and whether it is light.
+  // Until the first message arrives, the Windows app mode applies.
   let taskbar = null;
 
   function apply() {
@@ -28,7 +27,7 @@
     const followTaskbar = choice === "system" && taskbar?.color;
     const systemIsLight = taskbar ? taskbar.light : systemLight.matches;
     root.dataset.theme = choice === "system" ? (systemIsLight ? "light" : "dark") : choice;
-    // Bei "Wie Taskleiste" färbt die Taskleistenfarbe das ganze Panel (style.css).
+    // For "Match taskbar", the taskbar color tints the whole panel (style.css).
     if (followTaskbar) {
       root.dataset.taskbar = "";
       root.style.setProperty("--taskbar-bg", taskbar.color);
@@ -38,14 +37,14 @@
     }
   }
 
-  // Ändert Windows das Farbschema, folgt das Panel sofort (nur bei "Wie Windows").
+  // Follow immediately when Windows changes its color scheme (only for "Match Windows").
   systemLight.addEventListener("change", apply);
   apply();
 
-  // Für main.js: lesen und setzen. Ist immer vorhanden, auch ohne localStorage.
+  // For main.js: get and set. Always available, even without localStorage.
   window.manaTheme = {
     get: () => choice,
-    /** Von main.js mit jedem Snapshot: aktuelle Taskleistenfarbe. */
+    /** From main.js with every snapshot: current taskbar color. */
     setTaskbar(color, light) {
       if (taskbar?.color === color && taskbar?.light === light) return;
       taskbar = color ? { color, light: Boolean(light) } : null;
@@ -57,7 +56,7 @@
         if (choice === "system") localStorage.removeItem(KEY);
         else localStorage.setItem(KEY, choice);
       } catch {
-        // Nicht speicherbar: gilt dann nur bis zum Neustart.
+        // Cannot be saved: only applies until restart.
       }
       apply();
     },

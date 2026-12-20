@@ -32,9 +32,9 @@ In detail:
 - ManaTray only contacts the providers whose usage you choose to display: the services you are signed in to (Claude, ChatGPT, Antigravity) or whose key you enter (all others). It sends read-only requests to their usage, account and subscription endpoints and transmits only the credentials needed for that request.
 - Every provider can be turned off in the configuration (`enabled = false`).
 - No telemetry, no analytics, no update checks, no other servers.
-- Keys you enter are stored locally in the Windows Credential Manager. Login files of other tools are only read, never changed.
+- Keys you enter are stored in the Windows Credential Manager of your user account (never in a file). Login files of other tools are only read, never changed.
 - The data you send to a provider is subject to that provider's own privacy policy.
 
 ## Uninstalling
 
-The installer registers a normal Windows uninstaller (*Settings → Apps*). See the [README](README.md#privacy-and-security) for removing settings and stored keys as well.
+The installer registers a normal Windows uninstaller (*Settings → Apps*). See the [README](README.md#-privacy-and-security) for removing settings and stored keys as well.

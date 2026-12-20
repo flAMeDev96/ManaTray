@@ -1,16 +1,16 @@
-// Texte des Panels auf Deutsch und Englisch.
+// Panel text in German and English.
 //
-// Welche Sprache gilt, entscheidet Rust (Einstellung + Windows-Sprache) und
-// schickt sie mit jedem Snapshot (`snapshot.lang`). Bis der erste Snapshot da
-// ist, raten wir aus der Browsersprache (= Windows-Sprache).
+// Rust decides which language applies (setting + Windows language) and sends it
+// with every snapshot (`snapshot.lang`). Until the first snapshot arrives, we
+// guess from the browser language (= Windows language).
 //
-// Feste Texte im HTML tragen ein Attribut mit ihrem Schlüssel:
-//   data-i18n="key"          -> Textinhalt
-//   data-i18n-html="key"     -> Inhalt mit <code>/<em> (nur unsere eigenen Texte!)
-//   data-i18n-label="key"    -> title + aria-label (Symbol-Buttons mit Tooltip)
-//   data-i18n-aria="key"     -> nur aria-label (für Screenreader, ohne Tooltip)
-//   data-i18n-placeholder    -> Platzhalter von Eingabefeldern
-// Dynamische Texte holt main.js mit `manaI18n.t("key", { name: wert })`.
+// Static text in HTML carries an attribute with its key:
+//   data-i18n="key"          -> text content
+//   data-i18n-html="key"     -> content with <code>/<em> (our own text only!)
+//   data-i18n-label="key"    -> title + aria-label (icon buttons with tooltip)
+//   data-i18n-aria="key"     -> aria-label only (for screen readers, no tooltip)
+//   data-i18n-placeholder    -> placeholder for input fields
+// Dynamic text is fetched by main.js via `manaI18n.t("key", { name: value })`.
 
 (() => {
   const TEXTS = {
@@ -172,19 +172,19 @@
 
   let lang = (navigator.language ?? "").toLowerCase().startsWith("de") ? "de" : "en";
 
-  /** Text zum Schlüssel; `{name}` wird durch `vars.name` ersetzt. */
+  /** Text for key; `{name}` is replaced by `vars.name`. */
   function t(key, vars = {}) {
     const text = TEXTS[lang][key] ?? TEXTS.de[key] ?? key;
     return text.replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? ""));
   }
 
-  /** Alle festen Texte im HTML neu setzen. */
+  /** Re-apply all static text in the HTML. */
   function apply() {
     document.documentElement.lang = lang;
     for (const node of document.querySelectorAll("[data-i18n]")) {
       node.textContent = t(node.dataset.i18n);
     }
-    // innerHTML nur mit unseren eigenen, festen Texten oben – nie mit Daten von außen.
+    // innerHTML only with our own static strings above - never with external data.
     for (const node of document.querySelectorAll("[data-i18n-html]")) {
       node.innerHTML = t(node.dataset.i18nHtml);
     }
@@ -201,7 +201,7 @@
     }
   }
 
-  /** Sprache wechseln; gibt zurück, ob sich etwas geändert hat. */
+  /** Switch language; returns whether anything changed. */
   function setLang(next) {
     if (next === lang || !TEXTS[next]) return false;
     lang = next;
@@ -209,7 +209,7 @@
     return true;
   }
 
-  // Für Datum/Uhrzeit: 24-Stunden-Format in beiden Sprachen.
+  // For date/time: 24-hour format in both languages.
   const locale = () => (lang === "de" ? "de-DE" : "en-GB");
 
   window.manaI18n = { t, setLang, apply, locale, get lang() { return lang; } };

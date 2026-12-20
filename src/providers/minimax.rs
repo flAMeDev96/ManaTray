@@ -1,32 +1,32 @@
-//! MiniMax M Plan: 5-Stunden-Fenster und Wochenkontingent.
+//! MiniMax M Plan: 5-hour window and weekly quota.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen MiniMax-Doku (Stand Dez. 2026):
+//! UNTESTED with a real account – built from the official MiniMax docs (as of Dec 2026):
 //! https://platform.minimax.io/docs/m-plan/usage-rules
 //!
-//! Endpunkt (rein lesend, nur international – ein China-Endpunkt ist nicht verifiziert
-//! und daher nicht eingebaut):
+//! Endpoint (read-only, international only – a China endpoint is unverified
+//! and therefore not included):
 //! - `GET https://api.minimax.io/backend/account/token_plan/remains_percent`
 //!
-//! Authentifizierung & Header:
-//! - `Authorization: Bearer <key>` mit einem M-Plan-Key (`sk-cp-…`).
-//!   Pay-as-you-go-Keys (`sk-api-…`) funktionieren an diesem Endpunkt nicht.
+//! Authentication & headers:
+//! - `Authorization: Bearer <key>` with an M Plan key (`sk-cp-…`).
+//!   Pay-as-you-go keys (`sk-api-…`) do not work on this endpoint.
 //! - `Accept: application/json`.
 //!
-//! Antwort & Felder:
-//! - `model_remains`: Liste von Kontingent-Einträgen; verwendet wird der Eintrag mit
-//!   `model_name == "general"`, sonst der erste.
-//! - 5-Stunden-Fenster: `current_interval_used_percent`, `current_interval_status`,
-//!   `end_time` (Unix-Zeit in Millisekunden).
-//! - Wochenkontingent: `current_weekly_used_percent`, `current_weekly_status`,
-//!   `weekly_end_time` (Unix-Zeit in Millisekunden).
-//! - `*_used_percent` ist ein verbrauchter Anteil als String wie `"8%"` (Zahlen werden
-//!   ebenfalls akzeptiert). `*_status`: `1` = aktiv, `2` = erschöpft (Rest 0 %),
-//!   `3` = kein Limit (Fenster wird ausgelassen).
-//! - Fehler: Auch bei HTTP 200 kann `base_resp.status_code != 0` einen Fehler melden:
-//!   `1016` / `2049` = Key ungültig, `2057` = kein M-Plan-Key, `2062` = kein aktives
-//!   M-Plan-Abo, `1003` = Key nicht berechtigt, sonstige = generische Fehlermeldung mit
-//!   Code (`status_msg` vom Server wird nie angezeigt). Zusätzlich HTTP-Fehler
-//!   (401/403/429 usw.).
+//! Response & fields:
+//! - `model_remains`: list of quota entries; uses the entry with
+//!   `model_name == "general"`, otherwise the first one.
+//! - 5-hour window: `current_interval_used_percent`, `current_interval_status`,
+//!   `end_time` (Unix time in milliseconds).
+//! - Weekly quota: `current_weekly_used_percent`, `current_weekly_status`,
+//!   `weekly_end_time` (Unix time in milliseconds).
+//! - `*_used_percent` is a used share as a string like `"8%"` (numbers are
+//!   also accepted). `*_status`: `1` = active, `2` = exhausted (0% remaining),
+//!   `3` = no limit (window is omitted).
+//! - Errors: even with HTTP 200, `base_resp.status_code != 0` can report an error:
+//!   `1016` / `2049` = invalid key, `2057` = not an M Plan key, `2062` = no active
+//!   M Plan subscription, `1003` = key not allowed, others = generic error message with
+//!   code (`status_msg` from the server is never displayed). Plus HTTP errors
+//!   (401/403/429 etc.).
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -43,12 +43,12 @@ use crate::secrets::Secret;
 const HOST: &str = "api.minimax.io";
 const USAGE_URL: &str = "https://api.minimax.io/backend/account/token_plan/remains_percent";
 
-/// Statuswerte für `current_interval_status` und `current_weekly_status`.
+/// Status values for `current_interval_status` and `current_weekly_status`.
 const STATUS_ACTIVE: i64 = 1;
 const STATUS_EXHAUSTED: i64 = 2;
 const STATUS_NO_LIMIT: i64 = 3;
 
-/// Der im Anmelde-Menü eingetragene M-Plan-Key (Credential Manager).
+/// M Plan key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "minimax-api-key",
     validate: validate_key,
@@ -99,19 +99,19 @@ impl Provider for MiniMax {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut offizieller MiniMax-Doku)
+// Response format (per official MiniMax docs)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct UsageResponse {
-    /// `Option<Vec<_>>` statt `Vec<_>`, damit auch `"model_remains": null` sauber landet.
+    /// `Option<Vec<_>>` instead of `Vec<_>` so `"model_remains": null` deserializes cleanly.
     #[serde(default)]
     model_remains: Option<Vec<ModelRemains>>,
     #[serde(default)]
     base_resp: Option<BaseResp>,
 }
 
-/// `status_msg` lesen wir bewusst nicht ein: Servertexte zeigen wir nie an.
+/// Intentionally omit `status_msg`: server text is never displayed.
 #[derive(Deserialize)]
 struct BaseResp {
     #[serde(default)]
@@ -122,8 +122,8 @@ struct BaseResp {
 struct ModelRemains {
     #[serde(default)]
     model_name: Option<String>,
-    /// `serde_json::Value`, weil die API `"8%"` als String liefert, wir aber auch
-    /// reine Zahlen wie `8` tolerant akzeptieren.
+    /// `serde_json::Value` because the API returns `"8%"` as a string, while we also
+    /// accept plain numbers like `8` tolerantly.
     #[serde(default)]
     current_interval_used_percent: Option<Value>,
     #[serde(default)]
@@ -140,7 +140,7 @@ struct ModelRemains {
 
 impl UsageResponse {
     fn into_usage(self) -> Result<ProviderUsage> {
-        // MiniMax kann fachliche Fehler trotz HTTP 200 über `base_resp.status_code` melden.
+        // MiniMax can report application-level errors via `base_resp.status_code` despite HTTP 200.
         if let Some(code) = self
             .base_resp
             .as_ref()
@@ -151,7 +151,7 @@ impl UsageResponse {
         }
 
         let entries = self.model_remains.unwrap_or_default();
-        // Bevorzugt den Eintrag "general"; fehlt er, nehmen wir den ersten Eintrag.
+        // Prefer the "general" entry; if missing, fall back to the first entry.
         let entry = entries
             .iter()
             .find(|item| {
@@ -167,7 +167,7 @@ impl UsageResponse {
             ));
         };
 
-        // `flatten()` wirft ausgelassene Fenster (`None`, z. B. Status 3 = kein Limit) heraus.
+        // `flatten()` drops omitted windows (`None`, e.g. status 3 = no limit).
         let windows: Vec<UsageWindow> = [
             build_window(
                 trs!("5 Stunden", "5 hours"),
@@ -186,9 +186,9 @@ impl UsageResponse {
         .flatten()
         .collect();
 
-        // Kein Fenster übrig: Nur wenn MiniMax ausdrücklich "kein Limit" (Status 3)
-        // meldet, zeigen wir das; fehlen die Felder einfach, ist es ein Fehler.
-        // `remaining_fraction: None` = unbekannt, färbt das Tray-Icon also nicht.
+        // No window left: only show "no limit" if MiniMax explicitly reports status 3;
+        // if the fields are simply missing, treat it as an error.
+        // `remaining_fraction: None` = unknown, so it does not tint the tray icon.
         let no_limit = [entry.current_interval_status, entry.current_weekly_status]
             .contains(&Some(STATUS_NO_LIMIT));
         if windows.is_empty() && !no_limit {
@@ -218,8 +218,8 @@ impl UsageResponse {
     }
 }
 
-/// Baut ein einzelnes Kontingent-Fenster. Gibt `None` zurück, wenn kein Limit aktiv ist
-/// (Status 3) oder die Antwort gar keine Felder für dieses Fenster enthält.
+/// Builds a single quota window. Returns `None` if no limit is active
+/// (status 3) or the response contains no fields for this window at all.
 fn build_window(
     label: &str,
     status: Option<i64>,
@@ -239,7 +239,7 @@ fn build_window(
         Some(STATUS_ACTIVE) | None => {
             parse_percent(used_percent).and_then(remaining_from_used_percent)
         }
-        // Unbekannter Status-Code: lieber "unbekannt" als einen falschen Balken zeigen.
+        // Unknown status code: prefer "unknown" over showing a misleading bar.
         Some(_) => None,
     };
 
@@ -253,8 +253,8 @@ fn build_window(
     })
 }
 
-/// Liest einen verbrauchten Prozentwert aus einem String wie `"8%"` oder einer
-/// direkten Zahl wie `8` / `12.5`. Ungültige oder negative Werte ergeben `None`.
+/// Parses a used percentage from a string like `"8%"` or a
+/// plain number like `8` / `12.5`. Invalid or negative values yield `None`.
 fn parse_percent(value: Option<&Value>) -> Option<f64> {
     let raw = match value? {
         Value::Number(n) => n.as_f64()?,
@@ -268,7 +268,7 @@ fn parse_percent(value: Option<&Value>) -> Option<f64> {
     (raw.is_finite() && raw >= 0.0).then_some(raw)
 }
 
-/// Eigene, feste Fehlertexte für `base_resp.status_code != 0`.
+/// Fixed local error messages for `base_resp.status_code != 0`.
 fn api_error_message(code: i64) -> String {
     match code {
         1016 | 2049 => tr!("API-Key ungültig", "Invalid API key"),
@@ -282,8 +282,8 @@ fn api_error_message(code: i64) -> String {
     }
 }
 
-/// MiniMax M Plan erwartet einen Coding-/M-Plan-Key (`sk-cp-…`).
-/// Pay-as-you-go-Keys (`sk-api-…`) bekommen einen gezielten Hinweis.
+/// MiniMax M Plan expects a Coding/M Plan key (`sk-cp-…`).
+/// Pay-as-you-go keys (`sk-api-…`) receive a targeted hint.
 fn validate_key(key: &str) -> Result<&str> {
     let trimmed = key.trim();
     if trimmed.starts_with("sk-api-") {
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn docs_example() {
-        // Wörtliches Beispiel aus der offiziellen MiniMax-Doku.
+        // Verbatim example from the official MiniMax docs.
         let json = r#"{"model_remains":[{"model_name":"general","current_interval_used_percent":"8%","current_interval_total_percent":"100%","current_interval_status":1,"end_time":1796731215319,"remains_time":1553506,"current_weekly_used_percent":"19%","current_weekly_total_percent":"100%","current_weekly_status":1,"weekly_end_time":1797274352477,"weekly_remains_time":544690664}],"base_resp":{"status_code":0,"status_msg":"success"}}"#;
 
         let usage = parse(json).unwrap();
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn status_three_skips_window() {
-        // Status 3 im Wochenfenster -> nur das 5-Stunden-Fenster erscheint.
+        // Status 3 on the weekly window -> only the 5-hour window is shown.
         let weekly_unlimited = parse(
             r#"{
                 "model_remains": [{
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(weekly_unlimited.windows[0].label, "5 Stunden");
         assert!((weekly_unlimited.windows[0].remaining_fraction.unwrap() - 0.75).abs() < 1e-9);
 
-        // Status 3 in beiden Fenstern -> beide werden ausgelassen.
+        // Status 3 on both windows -> both are omitted.
         let both_unlimited = parse(
             r#"{
                 "model_remains": [{
@@ -375,13 +375,13 @@ mod tests {
         );
         assert_eq!(both_unlimited.windows[0].remaining_fraction, None);
 
-        // Eintrag ganz ohne Felder: Fehler, nicht "kein Limit".
+        // Entry with no fields at all: error, not "no limit".
         assert!(parse(r#"{"model_remains":[{}],"base_resp":{"status_code":0}}"#).is_err());
     }
 
     #[test]
     fn status_two_is_exhausted() {
-        // Status 2 = erschöpft -> immer 0.0, selbst wenn der Prozentwert fehlt oder < 100 % ist.
+        // Status 2 = exhausted -> always 0.0, even if the percent is missing or < 100%.
         let usage = parse(
             r#"{
                 "model_remains": [{
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn numeric_and_invalid_percents() {
-        // Reine Zahlen (Ganz- und Kommazahl) werden genauso akzeptiert wie `"8%"`.
+        // Plain numbers (integers and floats) are accepted just like `"8%"`.
         let numeric = parse(
             r#"{
                 "model_remains": [{
@@ -467,8 +467,8 @@ mod tests {
         assert!((numeric.windows[0].remaining_fraction.unwrap() - 0.75).abs() < 1e-9);
         assert!((numeric.windows[1].remaining_fraction.unwrap() - 0.875).abs() < 1e-9);
 
-        // Ungültiger oder fehlender Wert -> `None` ("unbekannt"), niemals `0.0`.
-        // Überziehung (> 100 %) -> auf `0.0` begrenzt.
+        // Invalid or missing value -> `None` ("unknown"), never `0.0`.
+        // Over-quota (> 100%) -> clamped to `0.0`.
         let edge = parse(
             r#"{
                 "model_remains": [{
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn model_selection_and_missing_entries() {
-        // "general" wird bevorzugt, auch wenn es nicht an erster Stelle steht.
+        // "general" is preferred even when it is not the first entry.
         let picks_general = parse(
             r#"{
                 "model_remains": [
@@ -501,7 +501,7 @@ mod tests {
         .unwrap();
         assert!((picks_general.windows[0].remaining_fraction.unwrap() - 0.9).abs() < 1e-9);
 
-        // Fehlt "general", wird der erste Eintrag genutzt.
+        // If "general" is missing, the first entry is used.
         let fallback_first = parse(
             r#"{
                 "model_remains": [
@@ -513,7 +513,7 @@ mod tests {
         .unwrap();
         assert!((fallback_first.windows[0].remaining_fraction.unwrap() - 0.6).abs() < 1e-9);
 
-        // Fehlende oder leere Liste -> Fehler.
+        // Missing or empty list -> error.
         assert!(parse(r#"{"base_resp": {"status_code": 0}}"#).is_err());
         assert!(parse(r#"{"model_remains": null, "base_resp": {"status_code": 0}}"#).is_err());
         assert!(parse(r#"{"model_remains": [], "base_resp": {"status_code": 0}}"#).is_err());
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn key_validation() {
-        // Erfundene Werte, keine echten Keys.
+        // Fake values, not real keys.
         assert_eq!(
             validate_key(" sk-cp-abcdefgh1234 ").unwrap(),
             "sk-cp-abcdefgh1234"
@@ -531,7 +531,7 @@ mod tests {
             "sk-cp-0123456789abcdef"
         );
 
-        // Pay-as-you-go-Key (sk-api-…) bekommt die eigene Fehlermeldung.
+        // Pay-as-you-go key (sk-api-...) gets its own error message.
         let payg_err = validate_key(" sk-api-abcdefgh1234 ")
             .unwrap_err()
             .to_string();
@@ -540,7 +540,7 @@ mod tests {
             "Das ist ein Pay-as-you-go-Key – nötig ist der M-Plan-Key (sk-cp-…)"
         );
 
-        // Fremde Präfixe, Leerzeichen oder zu kurz -> abgelehnt.
+        // Foreign prefixes, whitespace, or too short -> rejected.
         assert!(validate_key("hf_abcdefgh123456").is_err());
         assert!(validate_key("sk-proj-abcdefgh1234").is_err());
         assert!(validate_key("sk-cp-1").is_err());

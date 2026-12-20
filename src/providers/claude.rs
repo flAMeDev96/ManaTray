@@ -1,18 +1,18 @@
-//! Claude-Abo (claude.ai): 5-Stunden-Fenster und Wochenlimits.
+//! Claude subscription (claude.ai): 5-hour window and weekly limits.
 //!
-//! Zwei Wege, in dieser Reihenfolge:
-//! 1. OAuth: Token aus der Claude-Code-Anmeldung (`~/.claude/.credentials.json`),
+//! Two methods, tried in this order:
+//! 1. OAuth: token from Claude Code login (`~/.claude/.credentials.json`),
 //!    `GET https://api.anthropic.com/api/oauth/usage`.
-//! 2. Web: Cookie `sessionKey` von claude.ai (einmal im Panel eingetragen, liegt im
+//! 2. Web: `sessionKey` cookie from claude.ai (entered once in the panel, stored in
 //!    Windows Credential Manager), `GET https://claude.ai/api/organizations/{org}/usage`.
 //!
-//! Sicherheit: Token und Cookie werden nur gelesen, nie geloggt und nur an den
-//! jeweiligen Anbieter geschickt. Fehlermeldungen enthalten sie nie.
-//! Den Token erneuern wir nicht selbst (Endpoint undokumentiert).
+//! Security: token and cookie are read-only, never logged, and only sent to their
+//! respective host. Error messages never include them.
+//! We do not refresh the token ourselves (endpoint is undocumented).
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
@@ -23,16 +23,16 @@ use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const WEB_BASE: &str = "https://claude.ai/api";
 
-/// Der manuell eingetragene sessionKey (Credential Manager).
-/// `static` (statt `const`): genau eine feste Instanz im Speicher, auf die
-/// `providers::secret_for` eine `&'static`-Referenz zurückgibt.
+/// Manually entered sessionKey (Credential Manager).
+/// `static` (instead of `const`): a single fixed instance in memory to which
+/// `providers::secret_for` returns a `&'static` reference.
 pub static SECRET: Secret = Secret {
     keyring_user: "claude-session-key",
     validate: validate_session_key,
 };
 
 pub struct Claude {
-    /// Ein `reqwest::Client` hält Verbindungen offen und wird wiederverwendet.
+    /// A `reqwest::Client` keeps connections pooled and is reused across requests.
     http: reqwest::Client,
 }
 
@@ -59,7 +59,7 @@ impl Provider for Claude {
     }
 
     fn login_command(&self) -> Option<Result<crate::login::LoginCommand>> {
-        // Claude Code installiert sich nach `%USERPROFILE%\.local\bin`, oft nicht im PATH.
+        // Claude Code installs into `%USERPROFILE%\.local\bin`, which is often not on PATH.
         let extra: Vec<_> = dirs::home_dir()
             .map(|h| h.join(".local").join("bin").join("claude.exe"))
             .into_iter()
@@ -82,9 +82,9 @@ impl Provider for Claude {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Erst OAuth versuchen. Den Fehler merken wir uns für die Meldung,
-        // falls auch der Web-Weg nicht geht.
-        // Datei- und Credential-Manager-Zugriffe blockieren: eigener Thread (siehe codex.rs).
+        // Try OAuth first. Keep its error for context in case the web fallback
+        // also fails.
+        // File and Credential Manager access blocks: run on its own thread (see codex.rs).
         let oauth_error = match tokio::task::spawn_blocking(read_oauth_credentials).await? {
             Ok(creds) => match self.fetch_oauth(&creds).await {
                 Ok(usage) => return Ok(usage),
@@ -104,21 +104,21 @@ impl Provider for Claude {
                     "Web fallback failed (OAuth: {oauth_error:#})"
                 )
             }),
-            // Nur bei einem echten Anmeldeproblem zum Neu-Anmelden raten,
-            // nicht etwa bei 429 oder fehlendem Netz.
+            // Only suggest signing in again for actual auth issues,
+            // not for 429 or network outages.
             None if oauth_error.is::<NeedsLogin>() => Err(oauth_error.context(trs!(
                 "Neu anmelden in Claude Code oder sessionKey im Panel eintragen",
                 "Sign in again in Claude Code or enter sessionKey in the panel"
             ))),
-            // Weder Claude-Code-Login noch sessionKey: Anbieter ist nicht eingerichtet
-            // (der Fehler ist dann ein `NotConfigured` und blendet die Karte aus).
+            // Neither Claude Code login nor sessionKey: provider is not configured
+            // (the error is a `NotConfigured` and hides the card).
             None => Err(oauth_error),
         }
     }
 }
 
-/// Fehlerart "Anmeldung fehlt oder ist abgelaufen". Eigener Typ, damit `fetch`
-/// ihn mit `is::<NeedsLogin>()` von anderen Fehlern unterscheiden kann.
+/// Error type for "login missing or expired". Separate type so `fetch` can
+/// distinguish it from other errors via `is::<NeedsLogin>()`.
 #[derive(Debug)]
 struct NeedsLogin(&'static str);
 
@@ -140,14 +140,14 @@ struct CredentialsFile {
     claude_ai_oauth: Option<OAuthCredentials>,
 }
 
-/// `rename_all = "camelCase"`: In der Datei heißt das Feld `accessToken`,
-/// in Rust schreiben wir es üblicherweise `access_token`.
+/// `rename_all = "camelCase"`: the JSON field is named `accessToken`,
+/// while idiomatic Rust uses `access_token`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OAuthCredentials {
     #[serde(default)]
     access_token: String,
-    /// Millisekunden seit 1970.
+    /// Milliseconds since 1970 (Unix epoch).
     #[serde(default)]
     expires_at: i64,
     #[serde(default)]
@@ -156,23 +156,33 @@ struct OAuthCredentials {
     rate_limit_tier: Option<String>,
 }
 
-/// Ordner der Claude-Code-Einstellungen: `$CLAUDE_CONFIG_DIR`, falls gesetzt
-/// (so macht es Claude Code selbst), sonst `~/.claude`. Nur zum Lesen.
+/// Claude Code config directory: `$CLAUDE_CONFIG_DIR` if set
+/// (matching Claude Code itself), otherwise `~/.claude`. Read-only.
+/// A set but unusable value (relative or network path) gives `None` instead of
+/// silently falling back to the default folder, which may hold another account.
+/// The token file is never read over SMB.
 fn claude_config_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(std::path::PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => {
+            Some(std::path::PathBuf::from(dir)).filter(|dir| crate::login::is_local_path(dir))
+        }
+        None => dirs::home_dir().map(|home| home.join(".claude")),
+    }
 }
 
 fn read_oauth_credentials() -> Result<OAuthCredentials> {
     let path = claude_config_dir()
-        .with_context(|| tr!("Benutzerordner nicht gefunden", "Home directory not found"))?
+        .with_context(|| {
+            tr!(
+                "Claude-Code-Ordner nicht gefunden oder auf einem Netzlaufwerk",
+                "Claude Code folder not found or on a network drive"
+            )
+        })?
         .join(".credentials.json");
-    // Keine Datei / kein Login-Eintrag: nie angemeldet -> `NotConfigured`.
-    // Eintrag vorhanden, aber abgelaufen (siehe unten) -> `NeedsLogin`.
-    // Nur "Datei fehlt" heißt "nicht eingerichtet". Andere Dateifehler (z. B. Claude Code
-    // schreibt die Datei gerade neu) sind vorübergehend und sollen die Karte nicht ausblenden.
+    // Missing file / no login entry: never signed in -> `NotConfigured`.
+    // Entry present but expired (see below) -> `NeedsLogin`.
+    // Only "file not found" means "not configured". Other I/O errors (e.g. Claude Code
+    // rewriting the file right now) are transient and must not hide the card.
     let text = std::fs::read_to_string(&path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => anyhow::Error::from(NotConfigured(trs!(
             "nicht angemeldet (keine Claude-Code-Anmeldung)",
@@ -183,8 +193,8 @@ fn read_oauth_credentials() -> Result<OAuthCredentials> {
             ".credentials.json not readable ({kind})"
         )),
     })?;
-    // Die innere serde-Meldung bewusst verwerfen: Sie könnte Teile der Datei
-    // (also des Tokens) zitieren und landete sonst im Panel.
+    // Deliberately discard the inner serde error: it could quote parts of the file
+    // (including the token) and leak them into the panel.
     let file: CredentialsFile = serde_json::from_str(&text).map_err(|_| {
         anyhow::anyhow!(tr!(
             ".credentials.json nicht lesbar",
@@ -197,7 +207,7 @@ fn read_oauth_credentials() -> Result<OAuthCredentials> {
     )))?;
 
     let now = Utc::now().timestamp_millis();
-    // expires_at == 0 heißt "unbekannt": dann entscheidet der Server.
+    // expires_at == 0 means "unknown": let the server decide.
     if creds.access_token.is_empty() || (creds.expires_at > 0 && creds.expires_at <= now) {
         return Err(NeedsLogin(trs!(
             "Claude-Code-Anmeldung abgelaufen",
@@ -261,14 +271,14 @@ impl Claude {
     }
 
     // -----------------------------------------------------------------------
-    // Web (claude.ai mit sessionKey)
+    // Web (claude.ai with sessionKey)
     // -----------------------------------------------------------------------
 
     async fn fetch_web(&self, session_key: &str) -> Result<ProviderUsage> {
         let orgs: Vec<Organization> = self
             .web_get(session_key, &format!("{WEB_BASE}/organizations"))
             .await?;
-        // Bevorzugt eine Chat-Organisation (nicht reine API-Organisationen).
+        // Prefer a chat organization over API-only organizations.
         let org = orgs
             .iter()
             .find(|o| o.capabilities.iter().any(|c| c == "chat"))
@@ -279,7 +289,7 @@ impl Claude {
                     "No organization in the claude.ai account"
                 )
             })?;
-        // Die ID kommt vom Server und landet im URL-Pfad: nur Hex-Ziffern und '-' zulassen.
+        // The ID comes from the server and goes into the URL path: allow only hex digits and '-'.
         if org.uuid.is_empty() || !org.uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             bail!(tr!(
                 "unerwartete Organisations-ID von claude.ai",
@@ -298,8 +308,8 @@ impl Claude {
         Ok(usage)
     }
 
-    /// GET auf claude.ai mit dem Cookie. Generisch über `T`: Der Aufrufer
-    /// bestimmt, in welchen Typ die JSON-Antwort umgewandelt wird.
+    /// GET request to claude.ai using the cookie. Generic over `T`: the caller
+    /// chooses which type the JSON response is deserialized into.
     async fn web_get<T: serde::de::DeserializeOwned>(
         &self,
         session_key: &str,
@@ -330,14 +340,14 @@ impl Claude {
             ));
         }
         if status.is_redirection() || (status.is_success() && is_html) {
-            // Meist eine Umleitung zur Login-Seite.
+            // Usually a redirect to the login page.
             bail!(tr!(
                 "sessionKey ungültig oder abgelaufen ({status})",
                 "sessionKey invalid or expired ({status})"
             ));
         }
         if status.is_success() {
-            // Rohe reqwest-Meldungen (englisch, mit URL) bewusst durch eigene ersetzen.
+            // Deliberately replace raw reqwest errors (which include URLs) with our own.
             return read_json_limited(response).await;
         }
         match status {
@@ -367,7 +377,7 @@ struct Organization {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (OAuth und Web liefern dieselben Felder)
+// Response format (OAuth and web return the same fields)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -380,18 +390,17 @@ struct UsageResponse {
 
 #[derive(Deserialize)]
 struct LimitWindow {
-    /// Verbrauchter Anteil in Prozent (0–100).
+    /// Used share in percent (0-100).
     utilization: Option<f64>,
     resets_at: Option<String>,
 }
 
 impl UsageResponse {
     fn into_usage(self) -> Result<ProviderUsage> {
-        // Ein Array aus (Name, Option<Fenster>)-Paaren; `flatten`-artig
-        // überspringt `filter_map` alle Fenster, die nicht geliefert wurden.
-        // Der bool sagt, ob es ein Zusatzfenster ist: Die kommen bei manchen
-        // Konten als komplett leere Objekte und sollen dann nicht als
-        // "unbekannt" auftauchen.
+        // An array of (label, optional, Option<window>) tuples; like `flatten`,
+        // `filter_map` skips any window that was not returned.
+        // The bool marks extra windows: some accounts receive them as completely
+        // empty objects, which should not show up as "unknown".
         let windows: Vec<UsageWindow> = [
             (trs!("5 Stunden", "5 hours"), false, self.five_hour),
             (trs!("Woche", "Week"), false, self.seven_day),
@@ -415,12 +424,11 @@ impl UsageResponse {
             Some(UsageWindow {
                 group: None,
                 label: label.to_string(),
-                remaining_fraction: w.utilization.map(|u| ((100.0 - u) / 100.0).clamp(0.0, 1.0)),
-                resets_at: w
-                    .resets_at
-                    .as_deref()
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|d| d.with_timezone(&Utc)),
+                // Invalid values (negative, NaN) become "unknown" instead of a full bar.
+                remaining_fraction: w
+                    .utilization
+                    .and_then(super::common::remaining_from_used_percent),
+                resets_at: w.resets_at.as_deref().and_then(super::common::parse_time),
                 detail: None,
                 collapsed: false,
             })
@@ -441,7 +449,7 @@ impl UsageResponse {
     }
 }
 
-/// "pro" -> "Pro", "max" + Tier "…max_20x" -> "Max 20x"
+/// "pro" -> "Pro", "max" + tier "...max_20x" -> "Max 20x"
 fn plan_name(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
     let tier = tier.unwrap_or_default();
     let plan = match subscription? {
@@ -452,14 +460,15 @@ fn plan_name(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
         "team" => "Team",
         "enterprise" => "Enterprise",
         "free" => "Free",
-        other => return Some(other.to_string()),
+        // Unknown names only if they look harmless (no arbitrary server text).
+        other => return super::common::plan_name(other),
     };
     Some(plan.to_string())
 }
 
-/// Formatprüfung für den sessionKey, gibt den bereinigten Wert zurück. Das Ergebnis ist ein
-/// Ausschnitt aus `key` (kein neuer String). Rust leitet hier selbst ab, dass es
-/// nicht länger leben darf als `key` ("lifetime elision"), deshalb steht kein `'a` da.
+/// Format check for the sessionKey, returning the trimmed slice. The result borrows
+/// from `key` (no new String). Rust infers that it cannot outlive `key`
+/// ("lifetime elision"), so no explicit `'a` is needed.
 fn validate_session_key(key: &str) -> Result<&str> {
     let key = key.trim();
     if !key.starts_with("sk-ant-") {
@@ -474,7 +483,7 @@ fn validate_session_key(key: &str) -> Result<&str> {
             "The sessionKey is too short or too long"
         ));
     }
-    // Der Wert landet im Cookie-Header: keine Leerzeichen, Steuerzeichen oder ';'.
+    // Value goes into the Cookie header: disallow spaces, control characters, and ';'.
     if !is_header_safe(key) {
         bail!(tr!(
             "Der sessionKey enthält ungültige Zeichen (nur den Wert ohne Leerzeichen einfügen)",
@@ -523,7 +532,7 @@ mod tests {
 
     #[test]
     fn session_key_format() {
-        // Erfundene Werte, keine echten Schlüssel.
+        // Made-up values, not real keys.
         assert_eq!(
             validate_session_key("  sk-ant-test12345678\n").unwrap(),
             "sk-ant-test12345678"

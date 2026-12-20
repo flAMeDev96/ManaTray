@@ -1,21 +1,20 @@
-//! ElevenLabs: verbrauchte und übrige Credits im aktuellen Abrechnungszeitraum.
+//! ElevenLabs: used and remaining credits in the current billing period.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen Doku (Stand Dez. 2026):
+//! UNTESTED with a real account – built from the official docs (as of Dec 2026):
 //! https://elevenlabs.io/docs/api-reference/user/subscription/get
 //!
-//! - Endpunkt: `GET https://api.elevenlabs.io/v1/user/subscription`
-//! - Authentifizierung: Header `xi-api-key: <key>`, `Accept: application/json`.
-//!   Eingeschränkte Keys brauchen vermutlich das Recht `user_read` (für diesen
-//!   Endpunkt nicht verifiziert).
-//! - Ob die Abfrage dieses Endpunkts kostenlos ist, ist in der Doku nicht
-//!   ausdrücklich festgehalten (sie liest nur den Kontostand und löst keine
-//!   Generierung aus).
-//! - Antwortfelder: `character_count` (verbraucht), `character_limit` (Kontingent
-//!   für den Zeitraum), `next_character_count_reset_unix` (Unix-Sekunden,
-//!   optional/null), `tier` (Tarifname) und `status` (`trialing`, `active`,
+//! - Endpoint: `GET https://api.elevenlabs.io/v1/user/subscription`
+//! - Authentication: header `xi-api-key: <key>`, `Accept: application/json`.
+//!   Scoped keys probably need the `user_read` permission (unverified for
+//!   this endpoint).
+//! - The docs do not explicitly state whether querying this endpoint is free
+//!   (it only reads account state and triggers no generation).
+//! - Response fields: `character_count` (used), `character_limit` (quota
+//!   for the period), `next_character_count_reset_unix` (Unix seconds,
+//!   optional/null), `tier` (plan name), and `status` (`trialing`, `active`,
 //!   `incomplete`, `past_due`, `free`, `free_disabled`).
-//! - Fehler: 401 = Key ungültig/abgelaufen, 402 = Zahlung erforderlich,
-//!   403 = Key ohne Recht `user_read`, 429/sonstige über `check_status`.
+//! - Errors: 401 = key invalid/expired, 402 = payment required,
+//!   403 = key lacks `user_read` permission, 429/others via `check_status`.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -23,8 +22,8 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 
 use super::common::{
-    check_status, format_number, from_secs, load_key, plan_name, unreachable,
-    validate_api_key_allowing,
+    check_status, format_number, from_secs, load_key, plan_name, remaining_from_used_ratio,
+    unreachable, validate_api_key_allowing,
 };
 use super::{Provider, http_client, read_json_limited};
 use crate::model::{ProviderUsage, UsageWindow};
@@ -33,7 +32,7 @@ use crate::secrets::Secret;
 const HOST: &str = "api.elevenlabs.io";
 const SUBSCRIPTION_URL: &str = "https://api.elevenlabs.io/v1/user/subscription";
 
-/// Der im Anmelde-Menü eingetragene API-Key (Credential Manager).
+/// API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "elevenlabs-api-key",
     validate: validate_key,
@@ -83,7 +82,7 @@ impl Provider for ElevenLabs {
     }
 }
 
-/// Eigene Meldungen für 402 und 403; 401, 429 und sonstige Codes übernimmt `check_status`.
+/// Custom messages for 402 and 403; 401, 429, and other codes are handled by `check_status`.
 fn check_response_status(status: StatusCode) -> Result<()> {
     match status {
         StatusCode::FORBIDDEN => bail!(tr!(
@@ -98,12 +97,12 @@ fn check_response_status(status: StatusCode) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut offizieller Doku)
+// Response format (per official docs)
 // ---------------------------------------------------------------------------
 
-/// Weitere Felder der Antwort (z. B. `billing_period`, `can_extend_character_limit`)
-/// überspringt serde automatisch. `#[serde(default)]` macht fehlende Felder zu `None`,
-/// sodass die Auswertung auch bei Teilantworten nicht scheitert.
+/// Additional response fields (e.g. `billing_period`, `can_extend_character_limit`)
+/// are skipped by serde automatically. `#[serde(default)]` turns missing fields into `None`,
+/// so parsing still succeeds on partial responses.
 #[derive(Deserialize)]
 struct SubscriptionResponse {
     #[serde(default)]
@@ -114,20 +113,20 @@ struct SubscriptionResponse {
     character_limit: Option<f64>,
     #[serde(default)]
     status: Option<String>,
-    /// Zeitpunkt des nächsten Resets in Unix-Sekunden (kann `null` sein).
+    /// Time of the next reset in Unix seconds (may be `null`).
     #[serde(default)]
     next_character_count_reset_unix: Option<i64>,
 }
 
 impl SubscriptionResponse {
     fn into_usage(self) -> ProviderUsage {
-        // Nur endliche, plausible Zahlen zählen; fehlende oder <= 0 Grenzen bleiben `None`.
+        // Only finite, plausible numbers count; missing or <= 0 limits stay `None`.
         let used = self.character_count.filter(|v| v.is_finite() && *v >= 0.0);
         let limit = self.character_limit.filter(|v| v.is_finite() && *v > 0.0);
 
-        // Ein Anteil nur mit bekanntem Verbrauch *und* positivem Limit; Überziehung -> 0.0.
+        // Compute a fraction only with known usage *and* a positive limit; over-quota -> 0.0.
         let remaining_fraction = match (used, limit) {
-            (Some(u), Some(l)) => Some((1.0 - u / l).clamp(0.0, 1.0)),
+            (Some(u), Some(l)) => remaining_from_used_ratio(u / l),
             _ => None,
         };
 
@@ -141,7 +140,7 @@ impl SubscriptionResponse {
             _ => trs!("Verbrauch unbekannt", "Usage unknown").to_string(),
         };
 
-        // `is_some_and` prüft den Inhalt eines `Option` ohne eigenes `match`.
+        // `is_some_and` checks the inner value of an `Option` without a separate `match`.
         let inactive = self.status.as_deref().map(str::trim).is_some_and(|s| {
             s.eq_ignore_ascii_case("past_due") || s.eq_ignore_ascii_case("free_disabled")
         });
@@ -149,7 +148,7 @@ impl SubscriptionResponse {
             detail.push_str(trs!(" (inaktiv)", " (inactive)"));
         }
 
-        // `plan_name` übernimmt nur harmlose, kurze Namen (kein beliebiger Servertext).
+        // `plan_name` only accepts safe, short names (no arbitrary server text).
         let plan = self.tier.as_deref().and_then(plan_name);
 
         ProviderUsage {
@@ -167,11 +166,11 @@ impl SubscriptionResponse {
     }
 }
 
-/// Neuere ElevenLabs-Keys beginnen mit `sk_`, ältere haben kein festes Präfix.
-/// Die gemeinsame Prüfung akzeptiert beide (`sk_` unterscheidet sich von `sk-`),
-/// entfernt Rand-Leerzeichen und lehnt fremde Formate wie `hf_` ab.
+/// Newer ElevenLabs keys start with `sk_`, older ones have no fixed prefix.
+/// The shared check accepts both (`sk_` is distinct from `sk-`),
+/// trims surrounding whitespace, and rejects foreign formats like `hf_`.
 fn validate_key(key: &str) -> Result<&str> {
-    // "sk_" steht in der Liste fremder Präfixe (für die anderen Anbieter); hier ist es erlaubt.
+    // "sk_" is on the foreign-prefix blocklist (for other providers); allow it here.
     validate_api_key_allowing(key, &["sk_"])
 }
 
@@ -187,7 +186,7 @@ mod tests {
 
     #[test]
     fn example_from_docs() {
-        // Beispiel aus der offiziellen Doku.
+        // Example from the official docs.
         let usage = parse(
             r#"{"tier":"starter","character_count":1000,"character_limit":10000,"max_character_limit_extension":10000,"max_credit_limit_extension":10000,"can_extend_character_limit":true,"allowed_to_extend_character_limit":true,"status":"active","next_character_count_reset_unix":1738356858,"billing_period":"monthly_period","character_refresh_period":"monthly_period"}"#,
         );
@@ -248,7 +247,7 @@ mod tests {
             Some("Verbrauch unbekannt")
         );
 
-        // Überziehung wird auf 0 % und "0 von …" begrenzt.
+        // Over-quota is clamped to 0% and "0 of ...".
         let over = parse(r#"{"character_count":12500,"character_limit":10000,"status":"active"}"#);
         assert_eq!(over.windows[0].remaining_fraction, Some(0.0));
         assert_eq!(
@@ -256,7 +255,7 @@ mod tests {
             Some("0 von 10.000 übrig")
         );
 
-        // Leere Antwort und Fehler-Umschlag: kein Absturz, kein Servertext in Meldungen.
+        // Empty response and error envelope: no crash, no server text in messages.
         let empty = parse(r#"{}"#);
         assert_eq!(empty.plan, None);
         assert_eq!(empty.windows[0].remaining_fraction, None);
@@ -299,7 +298,7 @@ mod tests {
             Some("Verbrauch unbekannt (inaktiv)")
         );
 
-        // Leerer Tarifname wird als `None` behandelt, aktive/andere Status bleiben ohne Zusatz.
+        // Empty tier name is treated as `None`; active/other statuses have no suffix.
         let trialing = parse(
             r#"{"tier":"","character_count":500,"character_limit":1000,"status":"trialing"}"#,
         );
@@ -347,7 +346,7 @@ mod tests {
 
     #[test]
     fn key_validation() {
-        // Erfundene Werte, keine echten Keys.
+        // Fake values, not real keys.
         assert_eq!(
             validate_key(" sk_0123456789abcdef0123456789abcdef ").unwrap(),
             "sk_0123456789abcdef0123456789abcdef"
@@ -357,7 +356,7 @@ mod tests {
             "0123456789abcdef0123456789abcdef"
         );
 
-        // Fremde Präfixe, zu kurz oder ungültige Header-Zeichen -> abgelehnt.
+        // Foreign prefixes, too short, or invalid header characters -> rejected.
         assert!(validate_key("hf_abcdefgh12345678").is_err());
         assert!(validate_key("sk-abcdefgh12345678").is_err());
         assert!(validate_key("kurz").is_err());

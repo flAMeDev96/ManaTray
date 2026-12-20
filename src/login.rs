@@ -1,12 +1,12 @@
-//! Schnelle Anmeldung aus dem Panel heraus.
+//! Quick sign-in from the panel.
 //!
-//! Zwei Wege, je nach Anbieter:
-//! - **Offizielles Login-Programm starten** (Claude Code, Codex CLI, agy): ManaTray
-//!   startet nur den Befehl des Anbieters in einem eigenen Konsolenfenster; der
-//!   Browser öffnet sich, man bestätigt dort. ManaTray sieht dabei keine Zugangsdaten,
-//!   es liest danach wie immer nur die Datei, die das Programm selbst schreibt.
-//! - **Seite zum Erstellen des API-Keys öffnen** (feste Adressen hier im Code, teils
-//!   vorausgefüllt). Den Key fügt man danach wie bisher im Panel ein.
+//! Two paths, depending on the provider:
+//! - **Launch the official login CLI** (Claude Code, Codex CLI, agy): ManaTray
+//!   only starts the provider's command in its own console window; the browser
+//!   opens and the user confirms there. ManaTray never sees any credentials –
+//!   afterward it reads the file written by the CLI as usual.
+//! - **Open the API key creation page** (hardcoded URLs here in code, partially
+//!   pre-filled). The user then pastes the key into the panel as usual.
 
 use std::path::{Path, PathBuf};
 
@@ -14,43 +14,74 @@ use anyhow::{Context, Result};
 
 use crate::config::Config;
 
-/// Ein Login-Befehl, wie ihn ein Provider beschreibt (`Provider::login_command`).
+/// A login command described by a provider (`Provider::login_command`).
 #[derive(Debug, Clone)]
 pub struct LoginCommand {
-    /// Absoluter Pfad zum Programm (nie nur ein Name, damit nichts Fremdes startet).
+    /// Absolute path to the executable (never a bare name, to avoid launching an unintended binary).
     pub program: PathBuf,
     pub args: Vec<&'static str>,
-    /// Zusätzliche Umgebungsvariablen, z. B. `CODEX_HOME` für ein zweites ChatGPT-Konto.
+    /// Extra environment variables, e.g. `CODEX_HOME` for a second ChatGPT account.
     pub env: Vec<(&'static str, PathBuf)>,
 }
 
 impl LoginCommand {
-    /// Schlüssel für "läuft schon ein Login?": gleiches Programm und gleicher
-    /// Codex-Ordner = dieselbe Anmeldung, auch wenn zwei Karten sie nutzen.
+    /// Deduplication key for "is a login already running?": same executable and
+    /// same Codex directory = same login, even when shared by two cards.
     pub fn lock_key(&self) -> String {
         format!("{}|{:?}", self.program.display(), self.env).to_lowercase()
     }
 }
 
-/// Nur echte, lokale `.exe`-Dateien: absoluter Pfad mit Laufwerksbuchstaben (keine
-/// Netzwerkpfade wie `\\server\freigabe`, die Windows sonst über SMB anfragen würde).
-pub fn is_local_exe(path: &Path) -> bool {
+/// Absolute path on a local drive letter: no network paths like `\\server\share`
+/// (Windows would otherwise probe them over SMB), no mapped network drives and
+/// no drive-relative paths like `C:agy.exe` (resolved against the drive's
+/// current directory). Does not touch the file system.
+pub fn is_local_path(path: &Path) -> bool {
     use std::path::{Component, Prefix};
-    let on_local_drive = matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    );
+    // `match` with a guard: only `C:` or `\\?\C:` prefixes yield a drive letter.
+    let drive = match path.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    path.is_absolute() && !is_network_drive(drive)
+}
+
+/// Whether a drive letter is mapped to a network share (e.g. `Z:` -> `\\nas\data`).
+#[cfg(windows)]
+fn is_network_drive(letter: u8) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    // Return value for network drives (documented constant, see GetDriveTypeW).
+    const DRIVE_REMOTE: u32 = 4;
+    // Win32 expects a NUL-terminated UTF-16 string ("Z:\\\0").
+    let root: Vec<u16> = format!("{}:\\", letter as char)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: `root` is a valid NUL-terminated string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+#[cfg(not(windows))]
+fn is_network_drive(_letter: u8) -> bool {
+    false
+}
+
+/// Only real, local `.exe` files (see `is_local_path`).
+pub fn is_local_exe(path: &Path) -> bool {
     let is_exe = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-    // Erst die reinen Textprüfungen, dann der Dateizugriff (kein Netzwerkzugriff
-    // für abgelehnte Pfade).
-    on_local_drive && is_exe && path.is_file()
+    // Pure path checks first, filesystem access last (no network access for
+    // rejected paths).
+    is_exe && is_local_path(path) && path.is_file()
 }
 
-/// Sucht ein Programm: erst an den bekannten Installationsorten (`preferred`),
-/// dann in den Ordnern des PATH. So gewinnt die echte Installation, nicht ein
-/// zufällig gleichnamiges Programm weiter vorn im PATH.
+/// Locates an executable: first in known install locations (`preferred`), then
+/// in PATH directories. This ensures the real installation wins over an
+/// unrelated binary of the same name earlier in PATH.
 pub fn find_program(exe: &str, preferred: &[PathBuf]) -> Option<PathBuf> {
     let from_path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|paths| {
@@ -66,7 +97,7 @@ pub fn find_program(exe: &str, preferred: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| is_local_exe(p))
 }
 
-/// Fehlertext, wenn das Login-Programm nicht installiert ist.
+/// Error message when the login CLI is not installed.
 pub fn not_installed(name: &str) -> anyhow::Error {
     anyhow::anyhow!(tr!(
         "{name} nicht gefunden – bitte zuerst installieren",
@@ -74,23 +105,23 @@ pub fn not_installed(name: &str) -> anyhow::Error {
     ))
 }
 
-/// Startet den Login in einem neuen, sichtbaren Konsolenfenster und gibt den
-/// laufenden Prozess zurück (zum Warten auf das Ende).
+/// Starts the login in a new visible console window and returns the
+/// running child process (to wait for completion).
 pub fn spawn(cmd: &LoginCommand) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(&cmd.program);
     command.args(&cmd.args);
     for (key, value) in &cmd.env {
         command.env(key, value);
     }
-    // Arbeitsordner: das Benutzerverzeichnis statt des (zufälligen) ManaTray-Ordners.
+    // Working directory: the user's home directory instead of ManaTray's (arbitrary) directory.
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);
     }
     #[cfg(windows)]
     {
-        // `CommandExt` ergänzt `Command` um Windows-Besonderheiten.
-        // CREATE_NEW_CONSOLE: eigenes Fenster, in dem man sieht, was passiert, und
-        // falls nötig einen Code einfügen kann. Es schließt sich, sobald der Login endet.
+        // `CommandExt` extends `Command` with Windows-specific options.
+        // CREATE_NEW_CONSOLE: separate window where the user can see progress and
+        // paste a code if needed. It closes automatically once the login exits.
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         command.creation_flags(CREATE_NEW_CONSOLE);
@@ -103,9 +134,9 @@ pub fn spawn(cmd: &LoginCommand) -> Result<std::process::Child> {
     })
 }
 
-/// Seite, auf der man den Key/Token eines Anbieters erstellt. Feste Adressen,
-/// teils mit vorausgefüllten Angaben (Name, nötige Berechtigung).
-/// Quellen: offizielle Doku der Anbieter (Stand Dez. 2026).
+/// Page where the user creates a provider's key/token. Hardcoded URLs,
+/// partially pre-filled (name, required permission).
+/// Sources: official provider docs (as of Dec 2026).
 pub fn key_page(kind: &str, config: &Config) -> Option<&'static str> {
     let region = config
         .providers
@@ -113,13 +144,13 @@ pub fn key_page(kind: &str, config: &Config) -> Option<&'static str> {
         .and_then(|p| p.region.as_deref())
         .map(|r| r.trim().to_ascii_lowercase());
     let url = match (kind, region.as_deref()) {
-        // GitHub: Fine-grained Token mit Name, Beschreibung, 1 Jahr Laufzeit und
-        // genau der Kontoberechtigung "Plan: read" vorausgefüllt (`plan=read`).
+        // GitHub: fine-grained token pre-filled with name, description, 1-year expiry,
+        // and the exact account permission "Plan: read" (`plan=read`).
         ("copilot", _) => {
             "https://github.com/settings/personal-access-tokens/new?name=ManaTray&description=Read%20Copilot%20usage%20for%20ManaTray&expires_in=366&plan=read"
         }
-        // Hugging Face: Fine-grained Token, Name und Abrechnungs-Leserecht vorausgefüllt
-        // (Bezeichner der Berechtigung nicht offiziell dokumentiert, Hinweis bleibt im Panel).
+        // Hugging Face: fine-grained token pre-filled with name and billing read permission
+        // (permission identifier is not officially documented, so the hint remains in the panel).
         ("huggingface", _) => {
             "https://huggingface.co/settings/tokens/new?tokenType=fineGrained&displayName=ManaTray&ownUserPermissions=user.billing.read"
         }
@@ -137,13 +168,13 @@ pub fn key_page(kind: &str, config: &Config) -> Option<&'static str> {
     Some(url)
 }
 
-/// Unterordner der WinGet-Pakete, z. B. für die Codex CLI.
+/// WinGet packages directory, e.g. for the Codex CLI.
 pub fn winget_packages() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("Microsoft").join("WinGet").join("Packages"))
 }
 
-/// Alle Dateien `exe` in Unterordnern von `dir`, deren Name mit `prefix` beginnt
-/// (z. B. WinGet-Ordner "OpenAI.Codex_…").
+/// All `exe` files inside subdirectories of `dir` whose name starts with `prefix`
+/// (e.g. WinGet folder "OpenAI.Codex_...").
 pub fn files_in_subdirs(dir: &Path, prefix: &str, exe: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -179,7 +210,7 @@ mod tests {
         }
         assert!(key_page("claude", &cfg).is_none());
         assert!(key_page("gibtsnicht", &cfg).is_none());
-        // Region wählt die passende Konsole.
+        // Region selects the matching console.
         let cfg: Config = toml::from_str("[providers.kimi]\nregion = \"global\"").unwrap();
         assert_eq!(
             key_page("kimi", &cfg),
@@ -188,7 +219,7 @@ mod tests {
         assert!(key_page("copilot", &cfg).unwrap().contains("plan=read"));
     }
 
-    /// Startet ein kurzes cmd-Fenster (blitzt kurz auf), deshalb nur auf Wunsch:
+    /// Launches a brief cmd window (flashes briefly), so only run on request:
     /// `cargo test -- --ignored spawn`.
     #[test]
     #[ignore]
@@ -196,7 +227,7 @@ mod tests {
         let cmd = find_program("cmd.exe", &[]).expect("cmd.exe");
         let ok = LoginCommand {
             program: cmd.clone(),
-            // Exit-Code 0 nur, wenn die Umgebungsvariable ankommt.
+            // Exit code 0 only if the environment variable is passed through.
             args: vec![
                 "/c",
                 "if \"%CODEX_HOME%\"==\"C:\\x\" (exit 0) else (exit 3)",
@@ -219,11 +250,11 @@ mod tests {
 
     #[test]
     fn only_local_exe_files() {
-        // Netzwerkpfade und Nicht-exe werden abgelehnt (ohne Zugriff auf das Netz:
-        // die Prüfung des Präfixes kommt vor `is_file`).
+        // Network paths and non-exe files are rejected (without touching the network:
+        // the prefix check runs before `is_file`).
         assert!(!is_local_exe(Path::new(r"\\server\share\codex.exe")));
         assert!(!is_local_exe(Path::new(r"relative\codex.exe")));
-        let cmd = find_program("cmd.exe", &[]).expect("cmd.exe im PATH");
+        let cmd = find_program("cmd.exe", &[]).expect("cmd.exe in PATH");
         assert!(is_local_exe(&cmd));
         assert!(!is_local_exe(&cmd.with_extension("bat")));
     }

@@ -1,30 +1,31 @@
-//! Magnific (vormals Freepik/magnific.ai): Credits des Abos.
+//! Magnific (formerly Freepik/magnific.ai): subscription credits.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen OpenAPI-Beschreibung.
+//! UNTESTED with a real account -- built from the official OpenAPI specification.
 //!
-//! Offizielle API v2 (OpenAPI: https://api.magnific.com/v2/openapi.json):
-//! `GET https://api.magnific.com/v2/account`, Header `x-magnific-api-key`.
-//! Laut Doku kostenlos (0 Credits), gedacht zum Prüfen des Guthabens.
+//! Official API v2 (OpenAPI: https://api.magnific.com/v2/openapi.json):
+//! `GET https://api.magnific.com/v2/account`, header `x-magnific-api-key`.
+//! Free according to the docs (0 credits), intended for checking the balance.
 //!
-//! Antwort (`data.credits`): `available` (jetzt verfügbar), `total_plan`
-//! (Kontingent der Periode), `spent`, `has_extra_credits`, `scope`
-//! (`personal`, `shared_pool` oder `project_budget`, dann auch `assigned`).
-//! Ein Reset-Datum liefert dieser Endpoint nicht.
+//! Response (`data.credits`): `available` (currently available), `total_plan`
+//! (period allowance), `spent`, `has_extra_credits`, `scope`
+//! (`personal`, `shared_pool`, or `project_budget`, which also includes `assigned`).
+//! This endpoint does not return a reset date.
 //!
-//! API-Keys gibt es ab einem bezahlten Abo (Magnific-Dashboard → API).
+//! API keys require a paid subscription (Magnific dashboard -> API).
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
+use super::common::plan_name;
 use super::{NotConfigured, Provider, http_client, read_json_limited};
 use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
 const ACCOUNT_URL: &str = "https://api.magnific.com/v2/account";
 
-/// Der im Anmelde-Menü eingetragene API-Key (Credential Manager).
+/// The API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "magnific-api-key",
     validate: validate_key,
@@ -57,7 +58,7 @@ impl Provider for Magnific {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Credential Manager blockiert kurz: eigener Thread (siehe codex.rs).
+        // Credential Manager blocks briefly: run on its own thread (see codex.rs).
         let Some(key) = tokio::task::spawn_blocking(|| SECRET.load()).await?? else {
             return Err(NotConfigured(trs!(
                 "nicht angemeldet (kein API-Key eingetragen)",
@@ -92,8 +93,8 @@ impl Provider for Magnific {
                 "Too many requests (429), try again later"
             )),
             StatusCode::FORBIDDEN => {
-                // Nur hier lohnt der Blick in die Fehlerantwort: Ihr stabiler `code`
-                // sagt, *warum* der Zugriff fehlt. Angezeigt werden nur eigene Texte.
+                // Only here is it worth reading the error body: its stable `code`
+                // tells us *why* access was denied. Only our own text is displayed.
                 let code = read_json_limited::<ErrorBody>(response)
                     .await
                     .ok()
@@ -111,7 +112,7 @@ impl Provider for Magnific {
     }
 }
 
-/// Eigene, feste Texte für die dokumentierten 403-Codes (kein Server-Text im Panel).
+/// Our own fixed messages for documented 403 codes (no server text in the panel).
 fn forbidden_reason(code: Option<&str>) -> &'static str {
     match code {
         Some("subscription_required") => trs!(
@@ -127,7 +128,7 @@ fn forbidden_reason(code: Option<&str>) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut OpenAPI-Spezifikation)
+// Response format (per OpenAPI specification)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -140,7 +141,7 @@ struct AccountResponse {
     data: AccountData,
 }
 
-/// Profil (Name, E-Mail) lesen wir bewusst nicht mit ein: Es wird nicht gebraucht.
+/// We intentionally do not deserialize the profile (name, email): it is not needed.
 #[derive(Deserialize)]
 struct AccountData {
     plan: Plan,
@@ -154,8 +155,8 @@ struct Plan {
     product_name: Option<String>,
 }
 
-/// Zahlen als `Option<f64>`: Laut Spezifikation Pflichtfelder, aber falls der
-/// Server doch einmal `null` schickt, soll nicht gleich die ganze Antwort scheitern.
+/// Numbers as `Option<f64>`: required per spec, but if the server ever sends
+/// `null`, the whole response shouldn't fail because of it.
 #[derive(Deserialize)]
 struct Credits {
     available: Option<f64>,
@@ -164,16 +165,16 @@ struct Credits {
     has_extra_credits: bool,
     #[serde(default)]
     scope: String,
-    /// Nur bei `scope == "project_budget"`: Größe des Budgets.
+    /// Only for `scope == "project_budget"`: size of the budget.
     assigned: Option<f64>,
 }
 
 impl AccountData {
     fn into_usage(self) -> ProviderUsage {
         let c = &self.credits;
-        // Fehlt das Guthaben, ist es *unbekannt* – nicht 0 (sonst würde das Tray-Icon rot).
+        // If balance is missing, it is *unknown* -- not 0 (otherwise the tray icon would turn red).
         let available = c.available.filter(|a| a.is_finite());
-        // Bei einem Projektbudget ist das Budget die Bezugsgröße, sonst das Plankontingent.
+        // For a project budget, the budget is the reference total; otherwise the plan allowance.
         let (total, label) = match c.scope.as_str() {
             "project_budget" => (
                 c.assigned.unwrap_or(0.0),
@@ -187,11 +188,11 @@ impl AccountData {
         };
         let has_total = total.is_finite() && total > 0.0;
 
-        // `match` auf ein Tupel: alle Kombinationen aus "Guthaben bekannt?" und
-        // "Bezugsgröße da?" an einer Stelle.
+        // `match` on a tuple: all combinations of "balance known?" and
+        // "reference total present?" handled in one place.
         let mut detail = match (available, has_total) {
             (Some(a), true) if a > total => {
-                // Mit Extra-Credits liegt das Guthaben über dem Plan.
+                // With extra credits, the balance exceeds the plan.
                 tr!(
                     "{} übrig (Plan: {})",
                     "{} left (plan: {})",
@@ -205,7 +206,7 @@ impl AccountData {
                 format_number(a),
                 format_number(total)
             ),
-            // Ohne Bezugsgröße (z. B. Abo beendet, aber Restguthaben) wenigstens den Stand zeigen.
+            // Without a reference total (e.g. subscription ended with leftover credits), at least show the balance.
             (Some(a), false) => tr!("{} übrig", "{} left", format_number(a)),
             (None, true) => tr!(
                 "Guthaben unbekannt (Plan: {})",
@@ -221,28 +222,27 @@ impl AccountData {
         let window = UsageWindow {
             group: None,
             label: label.to_string(),
-            // Nur mit bekanntem Guthaben *und* Bezugsgröße gibt es einen Anteil.
-            // Über dem Plan (Extra-Credits) wird auf 100 % begrenzt.
+            // Only compute a fraction when both balance *and* reference total are known.
+            // Balances above the plan (extra credits) are capped at 100%.
             remaining_fraction: match (available, has_total) {
                 (Some(a), true) => Some((a / total).clamp(0.0, 1.0)),
                 _ => None,
             },
-            // Der Endpoint nennt kein Datum für die nächste Gutschrift.
+            // The endpoint does not provide a date for the next credit grant.
             resets_at: None,
             detail: Some(detail),
             collapsed: false,
         };
 
-        // Leere Namen (z. B. "") zählen wie fehlende.
+        // Empty names (e.g. "") count as missing.
         let product = self
             .plan
             .product_name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let tier = self.plan.tier.trim();
-        let plan = product.or_else(|| (!tier.is_empty()).then(|| capitalize(tier)));
+            // Only harmless-looking names (no arbitrary server text in the panel).
+            .and_then(plan_name);
+        let plan = product.or_else(|| plan_name(&self.plan.tier));
 
         ProviderUsage {
             plan,
@@ -252,7 +252,7 @@ impl AccountData {
     }
 }
 
-/// Ganze Zahl mit deutschem Tausenderpunkt: 14500.0 -> "14.500"; negativ -> "0".
+/// Whole number formatted with thousands separator (e.g. 14500.0 -> "14.500"); negative -> "0".
 fn format_number(value: f64) -> String {
     let n = if value.is_finite() && value > 0.0 {
         value.round() as u64
@@ -261,12 +261,12 @@ fn format_number(value: f64) -> String {
     };
     let digits = n.to_string();
     let mut out = String::new();
-    // Tausendertrennzeichen: Deutsch "1.450", Englisch "1,450".
+    // Thousands separator: German "1.450", English "1,450".
     let separator = match crate::i18n::current() {
         crate::i18n::Lang::De => '.',
         crate::i18n::Lang::En => ',',
     };
-    // Von rechts in Dreiergruppen: vor jede Gruppe (außer der ersten) ein Trennzeichen.
+    // Groups of three from the right: insert a separator before each group except the first.
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i) % 3 == 0 {
             out.push(separator);
@@ -276,17 +276,8 @@ fn format_number(value: f64) -> String {
     out
 }
 
-/// "premium" -> "Premium"
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// Magnific-Keys haben kein festes Präfix: gemeinsame Prüfung (Zeichen, Länge,
-/// bekannte Formate anderer Anbieter ablehnen), siehe `common::validate_api_key`.
+/// Magnific keys have no fixed prefix: use the shared check (characters, length,
+/// reject known formats from other providers), see `common::validate_api_key`.
 fn validate_key(key: &str) -> Result<&str> {
     super::common::validate_api_key(key, &[])
 }
@@ -370,7 +361,7 @@ mod tests {
 
     #[test]
     fn leftover_credits_without_plan_and_nulls() {
-        // Abo beendet, Restguthaben da, total_plan als null: kein Absturz, Stand sichtbar.
+        // Subscription ended, leftover credits present, total_plan is null: no crash, balance shown.
         let usage = parse(
             r#"{"data": {
                 "plan": {"tier": "free", "is_paid_plan": false, "product_name": ""},
@@ -389,7 +380,7 @@ mod tests {
 
     #[test]
     fn missing_balance_is_unknown_not_zero() {
-        // available null darf nicht als 0 % (rot) erscheinen.
+        // `available: null` must not appear as 0% (red).
         let usage = parse(
             r#"{"data": {
                 "plan": {"tier": "premium", "is_paid_plan": true},
@@ -415,7 +406,7 @@ mod tests {
                 "profile": {}, "granted_permissions": []
             }}"#,
         );
-        // Label bleibt "Projektbudget", nicht das Team-Kontingent als Bezugsgröße.
+        // Label stays "project budget", do not fall back to the team pool as reference total.
         assert_eq!(usage.windows[0].label, "Credits (Projektbudget)");
         assert_eq!(usage.windows[0].remaining_fraction, None);
     }
@@ -440,11 +431,11 @@ mod tests {
 
     #[test]
     fn key_format() {
-        // Erfundener Wert, kein echter Key.
+        // Fabricated value, not a real key.
         assert_eq!(validate_key("  abcdef123456 ").unwrap(), "abcdef123456");
         assert!(validate_key("kurz").is_err());
         assert!(validate_key("abc def 123456").is_err());
-        // Erfundene Zugänge anderer Anbieter werden abgelehnt.
+        // Fabricated credentials from other providers are rejected.
         assert!(validate_key("hf_abcdefgh12345678").is_err());
         assert!(validate_key("sk-ant-sid01-abcdefgh").is_err());
         assert!(validate_key("sk-proj-abcdefgh1234").is_err());

@@ -1,12 +1,12 @@
-//! Sprache der Oberfläche: Deutsch oder Englisch.
+//! UI language: German or English.
 //!
-//! Texte stehen direkt im Code als Paar (Deutsch, Englisch), z. B.
-//! `tr!("Fehler: {code}", "Error: {code}")`. So bleibt jede Meldung an der
-//! Stelle lesbar, an der sie entsteht, ohne Schlüssel in einer Extra-Datei.
+//! Strings live directly in code as (German, English) pairs, e.g.
+//! `tr!("Fehler: {code}", "Error: {code}")`. This keeps every message readable
+//! right where it is produced, without keys in a separate file.
 //!
-//! Die aktuelle Sprache liegt in einer globalen Variablen. Sie gilt für alle
-//! Meldungen, die *ab jetzt* entstehen; schon angezeigte Fehlertexte wechseln
-//! erst mit der nächsten Abfrage (deshalb aktualisiert die App nach dem Umschalten).
+//! The active language is stored in a global variable. It applies to all messages
+//! created *from now on*; already displayed error messages switch on the next
+//! fetch (which is why the app refreshes after changing languages).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -19,13 +19,13 @@ pub enum Lang {
     En,
 }
 
-/// `AtomicU8`: eine Zahl, die mehrere Threads gleichzeitig sicher lesen und
-/// schreiben können, ohne Mutex. 0 = Deutsch (Standard, auch in Tests), 1 = Englisch.
+/// `AtomicU8`: a number that multiple threads can safely read and write
+/// concurrently without a Mutex. 0 = German (default, including in tests), 1 = English.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 pub fn current() -> Lang {
-    // `Relaxed` reicht: Wir brauchen nur den Wert selbst, keine Reihenfolge
-    // gegenüber anderen Speicherzugriffen.
+    // `Relaxed` is enough: we only need the value itself, not ordering
+    // relative to other memory accesses.
     match CURRENT.load(Ordering::Relaxed) {
         1 => Lang::En,
         _ => Lang::De,
@@ -40,8 +40,8 @@ pub fn set(lang: Lang) {
     CURRENT.store(value, Ordering::Relaxed);
 }
 
-/// Einstellung bereinigen: "de", "en" oder sonst "auto" (auch bei Tippfehlern,
-/// Groß-/Kleinschreibung egal).
+/// Normalize the setting to "de", "en", or "auto" (including on typos;
+/// case-insensitive).
 pub fn normalize(setting: Option<&str>) -> &'static str {
     match setting.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("de") => "de",
@@ -50,8 +50,8 @@ pub fn normalize(setting: Option<&str>) -> &'static str {
     }
 }
 
-/// Einstellung aus der Konfiguration ("auto", "de", "en") in eine Sprache übersetzen.
-/// Alles außer "de"/"en" heißt: wie Windows.
+/// Resolve the config setting ("auto", "de", "en") into a language.
+/// Anything other than "de"/"en" follows Windows.
 pub fn resolve(setting: Option<&str>) -> Lang {
     match normalize(setting) {
         "de" => Lang::De,
@@ -60,7 +60,7 @@ pub fn resolve(setting: Option<&str>) -> Lang {
     }
 }
 
-/// Anzeigesprache von Windows: Deutsch → Deutsch, alles andere → Englisch.
+/// Windows display language: German -> German, everything else -> English.
 pub fn system() -> Lang {
     match sys_locale::get_locale() {
         Some(locale) if locale.to_ascii_lowercase().starts_with("de") => Lang::De,
@@ -68,11 +68,11 @@ pub fn system() -> Lang {
     }
 }
 
-/// Übersetzter Text mit Platzhaltern wie bei `format!`, ergibt einen `String`.
+/// Translated text with `format!`-style placeholders; returns a `String`.
 ///
-/// `macro_rules!` erzeugt Code beim Kompilieren: Aus
-/// `tr!("Hallo {name}", "Hello {name}")` wird ein `match` mit zwei `format!`.
-/// `$crate` zeigt auf dieses Crate, damit das Makro überall funktioniert.
+/// `macro_rules!` generates code at compile time:
+/// `tr!("Hallo {name}", "Hello {name}")` expands to a `match` with two `format!` calls.
+/// `$crate` refers to this crate so the macro works from anywhere.
 #[macro_export]
 macro_rules! tr {
     ($de:literal, $en:literal $(,)?) => {
@@ -89,8 +89,8 @@ macro_rules! tr {
     };
 }
 
-/// Wie `tr!`, aber ohne Platzhalter: ergibt `&'static str` (kein neuer String nötig),
-/// z. B. für Menüeinträge oder Fehlertypen, die einen festen Text erwarten.
+/// Like `tr!`, but without placeholders: returns `&'static str` (no allocation needed),
+/// e.g. for menu items or error types that expect a static string.
 #[macro_export]
 macro_rules! trs {
     ($de:literal, $en:literal $(,)?) => {
@@ -109,15 +109,15 @@ mod tests {
     fn resolve_setting() {
         assert_eq!(resolve(Some("de")), Lang::De);
         assert_eq!(resolve(Some(" EN ")), Lang::En);
-        // "auto", fehlend oder Unsinn: Systemsprache (je nach Rechner De oder En).
+        // "auto", missing, or invalid: system language (De or En depending on the machine).
         assert_eq!(resolve(Some("auto")), system());
         assert_eq!(resolve(None), system());
     }
 
     #[test]
     fn macros_pick_language() {
-        // Tests laufen parallel; diese Variable nur lesen, nicht umstellen
-        // (sonst würden andere Tests plötzlich englische Texte sehen).
+        // Tests run in parallel; only read this global, never mutate it
+        // (otherwise other tests would suddenly see English strings).
         let n = 3;
         let text = tr!("{n} Fenster", "{n} windows");
         let expected = match current() {

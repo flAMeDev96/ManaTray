@@ -1,27 +1,26 @@
-//! ChatGPT-Abo (Plus/Pro/Business) über die Anmeldung der Codex CLI.
+//! ChatGPT subscription (Plus/Pro/Business) via Codex CLI login.
 //!
-//! Quelle wie bei CodexBar (docs/codex.md): `GET https://chatgpt.com/backend-api/wham/usage`
-//! mit dem OAuth-Token aus `auth.json` im Codex-Ordner (`%USERPROFILE%\.codex`,
-//! `$CODEX_HOME` oder pro Karte konfiguriert). Inoffiziell, kann sich ändern.
-//! Rein lesend, verbraucht kein Kontingent.
+//! Same source as CodexBar (docs/codex.md): `GET https://chatgpt.com/backend-api/wham/usage`
+//! using the OAuth token from `auth.json` in the Codex folder (`%USERPROFILE%\.codex`,
+//! `$CODEX_HOME`, or configured per card). Unofficial, may change.
+//! Read-only, consumes no quota.
 //!
-//! Mehrere Karten: Jeder Eintrag in `[[providers.chatgpt.accounts]]` ist eine
-//! eigene `Codex`-Instanz mit eigenem Codex-Ordner und optional fester Workspace-ID.
-//! Die Antwort enthält die Workspace-ID; passt sie nicht zur angefragten, zeigt
-//! die Karte einen Fehler statt womöglich falscher Werte.
+//! Multiple cards: each entry in `[[providers.chatgpt.accounts]]` becomes its
+//! own `Codex` instance with its own Codex folder and optional pinned workspace ID.
+//! The response includes the workspace ID; if it does not match the requested one,
+//! the card shows an error instead of potentially wrong numbers.
 //!
-//! Antwort: `plan_type` und `rate_limit.primary_window` / `secondary_window` mit
-//! `used_percent` (0–100), `limit_window_seconds` (18000 = 5 Std, 604800 = Woche)
-//! und `reset_at` (Unix-Sekunden). Welches Fenster welches ist, erkennen wir an der
-//! Dauer, nicht an der Reihenfolge.
+//! Response: `plan_type` and `rate_limit.primary_window` / `secondary_window` with
+//! `used_percent` (0-100), `limit_window_seconds` (18000 = 5 h, 604800 = week),
+//! and `reset_at` (Unix seconds). We identify each window by its duration, not its
+//! position.
 //!
-//! Den Token erneuert nur die Codex CLI selbst; wir schreiben nie in `.codex`.
+//! Only the Codex CLI refreshes the token; we never write to `.codex`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use reqwest::StatusCode;
 use serde::Deserialize;
 
@@ -31,37 +30,37 @@ use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::is_header_safe;
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-/// Liste der Workspaces einer Anmeldung (nutzt die Codex CLI selbst; nur lesend).
+/// List of workspaces for a login (used by Codex CLI itself; read-only).
 const ACCOUNTS_URL: &str = "https://chatgpt.com/backend-api/wham/accounts/check";
 
 pub struct Codex {
     http: reqwest::Client,
-    /// Eindeutige Karten-ID, z. B. "chatgpt" oder "chatgpt-firma-a".
+    /// Unique card ID, e.g. "chatgpt" or "chatgpt-company-a".
     id: String,
     display_name: String,
-    /// `auth.json` dieser Anmeldung (`None`, wenn der Benutzerordner fehlt).
+    /// `auth.json` of this login (`None` if the home directory cannot be found).
     auth_path: Option<PathBuf>,
-    /// Tatsächlich verwendeter Codex-Ordner, falls nicht der Standard
-    /// (aus der Konfiguration oder `$env:CODEX_HOME`). Für Hinweise und die CLI.
+    /// Effective Codex directory if not the default (from config or
+    /// `$env:CODEX_HOME`). Used for hints and launching the CLI.
     codex_home: Option<PathBuf>,
-    /// Ordner ausdrücklich in der Konfiguration angegeben? Dann ist eine fehlende
-    /// Anmeldung ein sichtbarer Fehler ("hier anmelden"), kein stilles Ausblenden.
+    /// Whether the directory was explicitly set in config. If so, a missing login
+    /// is shown as an error ("sign in here") instead of silently hiding the card.
     explicit_home: bool,
-    /// Fest gewünschter Workspace; `None` = der Workspace der Anmeldung.
+    /// Pinned workspace; `None` = the login's own workspace.
     workspace_id: Option<String>,
 }
 
 impl Codex {
-    /// Eine Karte pro konfiguriertem (und eingeschaltetem) Konto, sonst genau
-    /// eine aus der normalen Anmeldung.
+    /// One card per configured (and enabled) account, otherwise a single card
+    /// from the default login.
     pub fn from_config(config: &Config) -> Vec<Codex> {
         let accounts = config
             .providers
             .get("chatgpt")
             .map(|p| p.accounts.as_slice())
             .unwrap_or_default();
-        // Ein HTTP-Client für alle Karten: `clone()` teilt intern denselben
-        // Verbindungspool, kopiert also nichts Teures.
+        // One HTTP client for all cards: `clone()` shares the underlying
+        // connection pool, so nothing expensive is copied.
         let http = http_client();
 
         if accounts.is_empty() {
@@ -77,8 +76,8 @@ impl Codex {
         let mut used_ids = Vec::new();
         accounts
             .iter()
-            // Pro Konto abschaltbar (`enabled = false`); die ID wird trotzdem
-            // vergeben, damit sich die IDs der anderen Karten nicht verschieben.
+            // Disableable per account (`enabled = false`); the ID is still assigned
+            // so the IDs of other cards do not shift.
             .filter_map(|account| {
                 let id = unique_id(&account.name, &mut used_ids);
                 if account.enabled == Some(false) {
@@ -113,17 +112,13 @@ impl Codex {
         workspace_id: Option<String>,
     ) -> Codex {
         let explicit_home = configured_home.is_some();
-        // Ohne Angabe gilt wie bei der Codex CLI: `$env:CODEX_HOME`, sonst `~\.codex`.
-        // Relative Angaben beziehen sich auf das Benutzerverzeichnis – genauso wie
-        // beim Login-Fenster, das dort startet. Sonst läsen Login und Abfrage
-        // verschiedene Ordner.
-        let configured_home = configured_home.map(|home| match dirs::home_dir() {
-            Some(user) if home.is_relative() => user.join(home),
-            _ => home,
-        });
-        let codex_home = configured_home.or_else(env_codex_home);
+        // When unset, match Codex CLI: `$env:CODEX_HOME`, otherwise `~\.codex`.
+        let codex_home = configured_home.map(resolve_home).or_else(env_codex_home);
+        // Never read login files over the network (UNC paths, mapped network
+        // drives): `auth_path` stays `None` and the card shows an error.
         let auth_path = match &codex_home {
-            Some(home) => Some(home.join("auth.json")),
+            Some(home) if crate::login::is_local_path(home) => Some(home.join("auth.json")),
+            Some(_) => None,
             None => dirs::home_dir().map(|h| h.join(".codex").join("auth.json")),
         };
         Codex {
@@ -137,10 +132,10 @@ impl Codex {
         }
     }
 
-    /// Befehl zum Neu-Anmelden, passend zum Codex-Ordner dieser Karte.
+    /// Command to sign in again, matching this card's Codex directory.
     fn login_hint(&self) -> String {
         match &self.codex_home {
-            // In PowerShell-Strings mit '…' wird ein ' als '' geschrieben.
+            // Inside PowerShell single-quoted strings, `'` is escaped as `''`.
             Some(home) => format!(
                 "$env:CODEX_HOME='{}'; codex login",
                 home.display().to_string().replace('\'', "''")
@@ -150,23 +145,32 @@ impl Codex {
     }
 }
 
-/// `$env:CODEX_HOME`, falls gesetzt und nicht leer.
+/// `$env:CODEX_HOME`, if set and non-empty.
 fn env_codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
+        .map(|dir| resolve_home(PathBuf::from(dir)))
 }
 
-/// Leere Pfadangabe (`codex_home = ""`) zählt wie keine – sonst würde
-/// `auth.json` im aktuellen Arbeitsverzeichnis gesucht.
+/// Relative Codex folders resolve against the home directory - matching the
+/// login window's working directory, so login and fetch read the same folder.
+fn resolve_home(home: PathBuf) -> PathBuf {
+    match dirs::home_dir() {
+        Some(user) if home.is_relative() => user.join(home),
+        _ => home,
+    }
+}
+
+/// An empty path (`codex_home = ""`) counts as unset - otherwise `auth.json`
+/// would be looked up in the current working directory.
 fn non_empty_path(path: Option<&PathBuf>) -> Option<PathBuf> {
     path.filter(|p| !p.as_os_str().is_empty()).cloned()
 }
 
-/// Stabile Karten-ID aus dem Namen ("Firma A" -> "chatgpt-firma-a"). Die ID hängt
-/// nur am Namen, damit gespeicherte Reihenfolgen einen Neustart überstehen.
+/// Stable card ID derived from the name ("Company A" -> "chatgpt-company-a").
+/// The ID depends only on the name so saved card ordering survives restarts.
 fn unique_id(name: &str, used: &mut Vec<String>) -> String {
-    // Umlaute lesbar umschreiben ("Persönlich" -> "persoenlich"), Rest -> '-'.
+    // Transliterate German umlauts cleanly ("Persönlich" -> "persoenlich"), rest -> '-'.
     let slug: String = name
         .trim()
         .to_lowercase()
@@ -177,7 +181,7 @@ fn unique_id(name: &str, used: &mut Vec<String>) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    // Mehrfache und äußere Bindestriche entfernen.
+    // Collapse repeated hyphens and strip leading/trailing ones.
     let slug = slug
         .split('-')
         .filter(|part| !part.is_empty())
@@ -205,8 +209,8 @@ impl Provider for Codex {
     }
 
     fn kind(&self) -> &str {
-        // Bewusst nicht "codex": Ältere Konfigurationen enthalten noch
-        // `[providers.codex] enabled = false` aus der Platzhalter-Zeit.
+        // Intentionally not "codex": older configs still contain
+        // `[providers.codex] enabled = false` from the placeholder era.
         "chatgpt"
     }
 
@@ -216,7 +220,15 @@ impl Provider for Codex {
 
     fn login_command(&self) -> Option<Result<crate::login::LoginCommand>> {
         use crate::login::{LoginCommand, files_in_subdirs, find_program, not_installed};
-        // Wo die Codex CLI liegen kann: $CODEX_BIN, PATH, WinGet-Paketordner.
+        // Same rule as for reading: no login into a folder on a network drive
+        // (ManaTray would refuse to read the result anyway).
+        if self.auth_path.is_none() && self.codex_home.is_some() {
+            return Some(Err(anyhow::anyhow!(tr!(
+                "Codex-Ordner liegt auf einem Netzlaufwerk – bitte einen lokalen Ordner verwenden",
+                "Codex folder is on a network drive – please use a local folder"
+            ))));
+        }
+        // Where Codex CLI can live: $CODEX_BIN, PATH, WinGet packages folder.
         let mut extra: Vec<PathBuf> = std::env::var_os("CODEX_BIN")
             .map(PathBuf::from)
             .into_iter()
@@ -234,7 +246,7 @@ impl Provider for Codex {
                 .map(|program| LoginCommand {
                     program,
                     args: vec!["login"],
-                    // Eigener Codex-Ordner dieser Karte (zweites Konto) – sonst der Standard.
+                    // This card's own Codex folder (second account) - otherwise the default.
                     env: self
                         .codex_home
                         .iter()
@@ -246,31 +258,31 @@ impl Provider for Codex {
     }
 
     fn configured_locally(&self) -> Option<bool> {
-        // Ausdrücklich konfigurierte Karten immer zeigen (ggf. mit "hier anmelden").
+        // Always show explicitly configured cards (with "sign in here" if needed).
         if self.explicit_home {
             return Some(true);
         }
-        // `as_ref()` leiht den Pfad nur aus (sonst würde er aus `self` herausbewegt);
-        // `?` beendet bei `None` die Funktion mit `None`.
+        // `as_ref()` borrows the path instead of moving it out of `self`;
+        // `?` returns `None` from the function if the Option is `None`.
         Some(self.auth_path.as_ref()?.exists())
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
         let path = self.auth_path.clone().ok_or_else(|| {
             anyhow::anyhow!(tr!(
-                "Benutzerordner nicht gefunden",
-                "Home folder not found"
+                "Codex-Ordner nicht gefunden oder auf einem Netzlaufwerk",
+                "Codex folder not found or on a network drive"
             ))
         })?;
-        // Dateizugriff ist blockierend: in einem eigenen Thread, damit er die
-        // anderen Provider nicht aufhält. `??`: erst der Thread-, dann unser Fehler.
-        // `move` gibt der Closure eigene Kopien von Pfad und Hinweis mit.
+        // File I/O is blocking: run on its own thread so it does not stall other
+        // providers. `??` unwraps the thread join error, then our error.
+        // `move` transfers owned copies of path and hint into the closure.
         let hint = self.login_hint();
         let explicit = self.explicit_home;
         let tokens =
             tokio::task::spawn_blocking(move || read_tokens(&path, &hint, explicit)).await??;
 
-        // Welcher Workspace? Der konfigurierte, sonst der der Anmeldung.
+        // Which workspace? The configured one, otherwise the login's workspace.
         let requested = match &self.workspace_id {
             Some(id) if !is_valid_account_id(id) => {
                 bail!(tr!(
@@ -343,16 +355,16 @@ impl Provider for Codex {
     }
 }
 
-/// Stellt sicher, dass die Werte zum angefragten Workspace gehören.
+/// Ensures the returned data belongs to the requested workspace.
 ///
-/// | Antwort nennt …          | Ergebnis                                              |
-/// |--------------------------|-------------------------------------------------------|
-/// | den angefragten Workspace| ok                                                    |
-/// | einen anderen Workspace  | Fehler                                                |
-/// | keinen Workspace         | ok nur ohne feste `workspace_id` und wenn der Workspace |
-/// |                          | der Anmeldung angefragt war; sonst Fehler             |
+/// | Response names ...      | Result                                                |
+/// |-------------------------|-------------------------------------------------------|
+/// | the requested workspace | ok                                                    |
+/// | a different workspace   | error                                                 |
+/// | no workspace            | ok only without a pinned `workspace_id` and when the  |
+/// |                         | login's own workspace was requested; otherwise error  |
 ///
-/// (Live geprüft: Die Antwort enthält normalerweise `account_id`.)
+/// (Verified live: the response normally includes `account_id`.)
 fn verify_workspace(
     requested: Option<&str>,
     explicit_workspace: bool,
@@ -375,18 +387,18 @@ fn verify_workspace(
             "Response belongs to a different workspace – separate Codex login required for \
              this workspace"
         )),
-        // Fest konfigurierter Workspace muss immer bestätigt werden.
+        // A pinned workspace must always be confirmed.
         (Some(_), None) if explicit_workspace => Err(not_confirmed()),
-        // Ohne Bestätigung nur, wenn es der Workspace der Anmeldung selbst ist.
+        // Without confirmation, allow only if it is the login's own workspace.
         (Some(req), None) if token_account.is_some_and(|t| same(t, req)) => Ok(()),
         (Some(_), None) => Err(not_confirmed()),
-        // Gar keine ID bekannt (alte Anmeldung): wie bisher, nichts zu prüfen.
+        // No ID known at all (legacy login): nothing to verify.
         (None, _) => Ok(()),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Anmeldung der Codex CLI (nur lesen)
+// Codex CLI login (read-only)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -401,8 +413,8 @@ struct Tokens {
     account_id: Option<String>,
 }
 
-/// Liest die Anmeldung. `hint` ist der passende Befehl zum Neu-Anmelden;
-/// `explicit_home`: Ordner stand in der Konfiguration (dann ist "fehlt" ein Fehler).
+/// Reads the login file. `hint` is the matching re-login command;
+/// `explicit_home`: folder came from config (so "missing" is an error).
 fn read_tokens(path: &Path, hint: &str, explicit_home: bool) -> Result<Tokens> {
     let text = std::fs::read_to_string(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound if explicit_home => {
@@ -420,10 +432,10 @@ fn read_tokens(path: &Path, hint: &str, explicit_home: bool) -> Result<Tokens> {
             "Cannot read auth.json ({kind})"
         )),
     })?;
-    // Innere serde-Meldung verwerfen: Sie könnte Teile der Datei (Token) zitieren.
+    // Discard the inner serde error: it could quote parts of the file (token).
     let file: AuthFile = serde_json::from_str(&text)
         .map_err(|_| anyhow::anyhow!(tr!("auth.json nicht lesbar", "Cannot read auth.json")))?;
-    // Ohne `tokens` ist die CLI per API-Key angemeldet: Dafür gibt es keine Abo-Kontingente.
+    // Without `tokens`, the CLI is authenticated via API key: no subscription quotas exist.
     let tokens = file.tokens.ok_or(NotConfigured(trs!(
         "nicht mit ChatGPT angemeldet (Codex nutzt einen API-Key)",
         "Not signed in with ChatGPT (Codex uses an API key)"
@@ -434,8 +446,8 @@ fn read_tokens(path: &Path, hint: &str, explicit_home: bool) -> Result<Tokens> {
             "Codex login incomplete – run `{hint}` again"
         ));
     }
-    // Eine vorhandene, aber ungültige Workspace-ID nicht einfach weglassen: Dann
-    // käme womöglich das Kontingent eines *anderen* Workspaces zurück.
+    // Do not silently drop a present but invalid workspace ID: the server might
+    // return quota for a *different* workspace.
     if let Some(account) = &tokens.account_id
         && !is_valid_account_id(account)
     {
@@ -447,43 +459,41 @@ fn read_tokens(path: &Path, hint: &str, explicit_home: bool) -> Result<Tokens> {
     Ok(tokens)
 }
 
-/// Workspace-IDs sind UUIDs (Hex-Ziffern und Bindestriche).
+/// Workspace IDs are UUIDs (hex digits and hyphens).
 fn is_valid_account_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 // ---------------------------------------------------------------------------
-// Workspaces auflisten (für `manatray --list-chatgpt-workspaces`, nur lesend)
+// List workspaces (for `manatray --list-chatgpt-workspaces`, read-only)
 // ---------------------------------------------------------------------------
 
-/// Ein Workspace, wie ihn `wham/accounts/check` meldet.
+/// A workspace as reported by `wham/accounts/check`.
 pub struct WorkspaceInfo {
     pub id: String,
     pub name: Option<String>,
     pub plan: Option<String>,
     pub personal: bool,
     pub deactivated: bool,
-    /// Ist das der Workspace, mit dem diese Anmeldung erstellt wurde?
+    /// Whether this is the workspace this login was created with.
     pub current: bool,
 }
 
-/// Ergebnis für eine Codex-Anmeldung (einen Codex-Ordner).
+/// Result for a single Codex login (one Codex directory).
 pub struct LoginWorkspaces {
     pub codex_home: Option<PathBuf>,
     pub result: Result<Vec<WorkspaceInfo>>,
 }
 
-/// Fragt für jede konfigurierte Anmeldung (jeden Codex-Ordner einmal) die
-/// Workspaces ab.
+/// Fetches workspaces for each configured login (once per Codex directory).
 pub async fn list_workspaces(config: &Config) -> Vec<LoginWorkspaces> {
-    // Windows unterscheidet bei Pfaden nicht zwischen Groß- und Kleinschreibung,
-    // also vergleichen wir in Kleinbuchstaben.
+    // Windows paths are case-insensitive, so compare in lowercase.
     let key = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().to_lowercase());
     let mut seen = Vec::new();
     let mut out = Vec::new();
     for card in Codex::from_config(config) {
         if seen.contains(&key(&card.auth_path)) {
-            continue; // mehrere Karten, dieselbe Anmeldung
+            continue; // multiple cards, same login
         }
         seen.push(key(&card.auth_path));
         let result = workspaces_of(&card).await;
@@ -498,8 +508,8 @@ pub async fn list_workspaces(config: &Config) -> Vec<LoginWorkspaces> {
 async fn workspaces_of(card: &Codex) -> Result<Vec<WorkspaceInfo>> {
     let path = card.auth_path.clone().ok_or_else(|| {
         anyhow::anyhow!(tr!(
-            "Benutzerordner nicht gefunden",
-            "Home folder not found"
+            "Codex-Ordner nicht gefunden oder auf einem Netzlaufwerk",
+            "Codex folder not found or on a network drive"
         ))
     })?;
     let hint = card.login_hint();
@@ -536,14 +546,14 @@ async fn workspaces_of(card: &Codex) -> Result<Vec<WorkspaceInfo>> {
     Ok(parse_workspaces(&value, tokens.account_id.as_deref()))
 }
 
-/// Liest beide bekannten Formate von `wham/accounts/check`: `accounts` als Liste
-/// oder (älter) als Objekt `{ "<id>": { "account": {...} } }`. Unbekanntes wird
-/// übersprungen statt das Ganze scheitern zu lassen.
+/// Parses both known formats of `wham/accounts/check`: `accounts` as an array
+/// or (older) as an object `{ "<id>": { "account": {...} } }`. Unknown entries
+/// are skipped instead of failing the entire parse.
 fn parse_workspaces(value: &serde_json::Value, current: Option<&str>) -> Vec<WorkspaceInfo> {
     use serde_json::Value;
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
 
-    // Pro Eintrag das eigentliche Konto-Objekt und (falls vorhanden) die ID aus dem Schlüssel.
+    // For each entry, pair the actual account object with the key ID (if any).
     let entries: Vec<(&Value, Option<&str>)> = match value.get("accounts") {
         Some(Value::Array(items)) => items.iter().map(|item| (item, None)).collect(),
         Some(Value::Object(map)) => map
@@ -556,8 +566,8 @@ fn parse_workspaces(value: &serde_json::Value, current: Option<&str>) -> Vec<Wor
 
     let mut list: Vec<WorkspaceInfo> = Vec::new();
     for (account, key) in entries {
-        // Erster *gültiger* Kandidat (ein leeres "account_id" soll "id" nicht verdecken).
-        // `let … else`: Passt das Muster nicht, wird der `else`-Zweig ausgeführt.
+        // First *valid* candidate (an empty "account_id" must not shadow "id").
+        // `let ... else`: if the pattern does not match, run the `else` branch.
         let Some(id) = [
             text(account, "account_id"),
             text(account, "id"),
@@ -584,7 +594,7 @@ fn parse_workspaces(value: &serde_json::Value, current: Option<&str>) -> Vec<Wor
         });
     }
 
-    // Reihenfolge wie bei ChatGPT, falls angegeben.
+    // Preserve ChatGPT's ordering if provided.
     if let Some(order) = value.get("account_ordering").and_then(Value::as_array) {
         let rank = |id: &str| {
             order
@@ -597,12 +607,12 @@ fn parse_workspaces(value: &serde_json::Value, current: Option<&str>) -> Vec<Wor
     list
 }
 // ---------------------------------------------------------------------------
-// Antwortformat
+// Response format
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct UsageResponse {
-    /// Workspace, zu dem die Werte gehören (zur Kontrolle, siehe `verify_workspace`).
+    /// Workspace these values belong to (verified by `verify_workspace`).
     account_id: Option<String>,
     plan_type: Option<String>,
     rate_limit: Option<RateLimit>,
@@ -627,9 +637,9 @@ impl UsageResponse {
             .rate_limit
             .into_iter()
             .flat_map(|r| [r.primary_window, r.secondary_window])
-            // `flatten` entfernt die `None`-Einträge (fehlende Fenster).
+            // `flatten` drops `None` entries (missing windows).
             .flatten()
-            // Leere Platzhalter-Fenster (ohne jede Angabe) überspringen.
+            // Skip empty placeholder windows (no fields populated).
             .filter(|w| {
                 w.used_percent.is_some() || w.limit_window_seconds.is_some() || w.reset_at.is_some()
             })
@@ -638,11 +648,11 @@ impl UsageResponse {
                 let window = UsageWindow {
                     group: None,
                     label: window_label(seconds),
+                    // Invalid values (negative, NaN) become "unknown".
                     remaining_fraction: w
                         .used_percent
-                        .filter(|u| u.is_finite())
-                        .map(|u| ((100.0 - u) / 100.0).clamp(0.0, 1.0)),
-                    resets_at: w.reset_at.and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
+                        .and_then(super::common::remaining_from_used_percent),
+                    resets_at: w.reset_at.and_then(super::common::from_secs),
                     detail: None,
                     collapsed: false,
                 };
@@ -656,41 +666,46 @@ impl UsageResponse {
                 "No usage data (no ChatGPT subscription with Codex access?)"
             ));
         }
-        // Kürzeres Fenster zuerst (5 Stunden vor Woche); unbekannte Dauer ans Ende.
+        // Shorter window first (5 hours before week); unknown durations last.
         windows.sort_by_key(|(seconds, _)| if *seconds > 0 { *seconds } else { i64::MAX });
 
         Ok(ProviderUsage {
-            plan: self.plan_type.as_deref().map(plan_name),
+            plan: self.plan_type.as_deref().and_then(plan_name),
             source: Some(trs!("Codex-Anmeldung", "Codex login").to_string()),
             windows: windows.into_iter().map(|(_, w)| w).collect(),
         })
     }
 }
 
-/// Bezeichnung nach Fensterlänge: 5 Stunden, Woche, 30 Tage oder "N Std".
+/// Label based on window duration: 5 hours, week, 30 days, or "N h".
 fn window_label(seconds: i64) -> String {
     match seconds {
         18_000 => trs!("5 Stunden", "5 hours").to_string(),
         604_800 => trs!("Woche", "Week").to_string(),
         2_592_000 => trs!("30 Tage", "30 days").to_string(),
         86_400 => trs!("1 Tag", "1 day").to_string(),
-        s if s >= 86_400 => tr!("{} Tage", "{} days", s / 86_400),
+        s if s >= 2 * 86_400 => tr!("{} Tage", "{} days", s / 86_400),
+        s if s >= 86_400 => trs!("1 Tag", "1 day").to_string(),
+        // Under an hour: minutes, otherwise "0 h" would appear.
+        s if s > 0 && s < 3600 => tr!("{} Min", "{} min", (s + 59) / 60),
         s if s > 0 => tr!("{} Std", "{} h", (s + 1799) / 3600),
         _ => trs!("Kontingent", "Quota").to_string(),
     }
 }
 
-/// "plus" -> "Plus", "team" -> "Business" (so heißt der Plan inzwischen).
-fn plan_name(plan: &str) -> String {
-    match plan {
-        "plus" => "Plus".to_string(),
-        "pro" => "Pro".to_string(),
-        "team" | "business" => "Business".to_string(),
-        "enterprise" => "Enterprise".to_string(),
-        "edu" => "Edu".to_string(),
-        "free" => "Free".to_string(),
-        other => other.to_string(),
-    }
+/// "plus" -> "Plus", "team" -> "Business" (the plan's current name).
+fn plan_name(plan: &str) -> Option<String> {
+    let known = match plan {
+        "plus" => "Plus",
+        "pro" => "Pro",
+        "team" | "business" => "Business",
+        "enterprise" => "Enterprise",
+        "edu" => "Edu",
+        "free" => "Free",
+        // Unknown names only if they look harmless (no arbitrary server text).
+        other => return super::common::plan_name(other),
+    };
+    Some(known.to_string())
 }
 
 #[cfg(test)]
@@ -705,7 +720,7 @@ mod tests {
 
     #[test]
     fn plus_plan_with_two_windows() {
-        // Wochenfenster absichtlich zuerst: Die Sortierung erfolgt nach Dauer.
+        // Weekly window intentionally first: sorting is by duration.
         let usage = parse(
             r#"{"plan_type": "plus", "rate_limit": {
                 "primary_window": {"used_percent": 12.0, "limit_window_seconds": 604800, "reset_at": 1798000000},
@@ -741,7 +756,7 @@ mod tests {
 
     #[test]
     fn ninety_percent_used_is_exactly_ten_percent_left() {
-        // `1.0 - 90.0 / 100.0` ergibt 0.09999…, das wäre schon "rot" (< 0.1).
+        // `1.0 - 90.0 / 100.0` produces 0.09999..., which would already be "red" (< 0.1).
         let usage = parse(
             r#"{"plan_type": "plus", "rate_limit": {
                 "primary_window": {"used_percent": 90, "limit_window_seconds": 18000, "reset_at": 1797720000}
@@ -756,25 +771,25 @@ mod tests {
 
     #[test]
     fn workspace_check() {
-        // Argumente: angefragt, fest konfiguriert?, Workspace der Anmeldung, Antwort.
-        // Eigener Workspace, Antwort bestätigt ihn: ok.
+        // Arguments: requested, pinned?, login workspace, response.
+        // Own workspace, response confirms it: ok.
         assert!(verify_workspace(Some(A), false, Some(A), Some(A)).is_ok());
-        // Antwort ohne ID, angefragt war der eigene (nicht fest konfiguriert): ok.
+        // Response without ID, requested own workspace (not pinned): ok.
         assert!(verify_workspace(Some(A), false, Some(A), None).is_ok());
-        // Fest konfiguriert (auch = eigener): Antwort muss ihn bestätigen.
+        // Pinned (even if own): response must confirm it.
         assert!(verify_workspace(Some(A), true, Some(A), None).is_err());
         assert!(verify_workspace(Some(A), true, Some(A), Some(A)).is_ok());
-        // Antwort gehört zu einem anderen Workspace: Fehler.
+        // Response belongs to a different workspace: error.
         assert!(verify_workspace(Some(B), true, Some(A), Some(A)).is_err());
-        // Fremder Workspace, Antwort bestätigt ihn: ok (eine Anmeldung reicht).
+        // Foreign workspace, response confirms it: ok (one login is enough).
         assert!(verify_workspace(Some(B), true, Some(A), Some(B)).is_ok());
-        // Fremder Workspace, Antwort ohne ID: Fehler.
+        // Foreign workspace, response without ID: error.
         assert!(verify_workspace(Some(B), true, Some(A), None).is_err());
-        // Anmeldung ohne eigene ID, fest konfiguriert, Antwort bestätigt: ok.
+        // Login without its own ID, pinned, response confirms it: ok.
         assert!(verify_workspace(Some(B), true, None, Some(B)).is_ok());
-        // Gar keine ID bekannt: nichts zu prüfen.
+        // No ID known at all: nothing to check.
         assert!(verify_workspace(None, false, None, None).is_ok());
-        // Groß-/Kleinschreibung egal.
+        // Case-insensitive comparison.
         assert!(verify_workspace(Some(A), true, None, Some(&A.to_uppercase())).is_ok());
     }
 
@@ -798,13 +813,13 @@ mod tests {
         )
         .unwrap();
         let cards = Codex::from_config(&cfg);
-        // "Aus" ist abgeschaltet, die anderen beiden bleiben.
+        // "Aus" is disabled; the other two remain.
         assert_eq!(cards.len(), 2);
-        // Leere Werte zählen wie nicht gesetzt.
+        // Empty values count as unset.
         assert_eq!(cards[0].display_name(), "ChatGPT · Konto");
         assert!(!cards[0].explicit_home);
         assert!(cards[0].workspace_id.is_none());
-        // Konfigurierter Ordner: Karte immer sichtbar, Hinweis mit PowerShell-Escaping.
+        // Configured folder: card always visible, hint uses PowerShell escaping.
         assert!(cards[1].explicit_home);
         assert_eq!(cards[1].configured_locally(), Some(true));
         assert!(cards[1].login_hint().contains("O''Brien"));
@@ -821,7 +836,7 @@ mod tests {
 
     #[test]
     fn workspace_list_both_formats() {
-        // Neues Format: Liste.
+        // New format: list.
         let list = serde_json::json!({
             "accounts": [
                 {"id": A, "name": "Firma A", "plan_type": "team", "structure": "workspace"},
@@ -831,13 +846,13 @@ mod tests {
             "account_ordering": [B, A]
         });
         let ws = parse_workspaces(&list, Some(A));
-        assert_eq!(ws.len(), 2); // ungültige ID übersprungen
-        assert_eq!(ws[0].id, B); // Reihenfolge aus account_ordering
+        assert_eq!(ws.len(), 2); // invalid ID skipped
+        assert_eq!(ws[0].id, B); // order from account_ordering
         assert!(ws[0].personal);
         assert!(ws[1].current);
         assert_eq!(ws[1].name.as_deref(), Some("Firma A"));
 
-        // Älteres Format: Objekt mit "default"-Duplikat.
+        // Older format: object with "default" duplicate.
         let map = serde_json::json!({
             "accounts": {
                 "default": {"account": {"account_id": A}},
@@ -868,7 +883,7 @@ mod tests {
         assert_eq!(cards[1].kind(), "chatgpt");
         assert!(cards[1].login_hint().contains(".codex-arbeit"));
 
-        // Ohne Einträge: genau eine Karte wie bisher.
+        // Without entries: a single card as before.
         let cards = Codex::from_config(&Config::default());
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].id(), "chatgpt");
@@ -889,6 +904,9 @@ mod tests {
         assert_eq!(window_label(2_592_000), "30 Tage");
         assert_eq!(window_label(10_800), "3 Std");
         assert_eq!(window_label(0), "Kontingent");
-        assert_eq!(plan_name("team"), "Business");
+        assert_eq!(window_label(1_800), "30 Min");
+        assert_eq!(window_label(90_000), "1 Tag");
+        assert_eq!(window_label(172_800), "2 Tage");
+        assert_eq!(plan_name("team").as_deref(), Some("Business"));
     }
 }

@@ -1,6 +1,6 @@
-//! Terminal-Befehle ohne UI:
-//! - `manatray --once`: alle Werte einmal ausgeben.
-//! - `manatray --list-chatgpt-workspaces`: Workspaces der ChatGPT-Anmeldungen auflisten.
+//! Headless terminal commands:
+//! - `manatray --once`: print all values once.
+//! - `manatray --list-chatgpt-workspaces`: list workspaces for ChatGPT logins.
 
 use chrono::Utc;
 
@@ -9,7 +9,7 @@ use crate::model::{UsageWindow, format_local, format_percent, format_reset};
 use crate::providers;
 use crate::state::AppState;
 
-/// `manatray --help`: kurze Übersicht der Befehle.
+/// `manatray --help`: brief overview of available commands.
 pub fn print_help() -> i32 {
     attach_parent_console();
     crate::i18n::set(crate::i18n::system());
@@ -47,19 +47,19 @@ pub fn print_version() -> i32 {
     0
 }
 
-/// Gibt den Exit-Code zurück: 0 = alles gelesen, 1 = mindestens ein Fehler.
+/// Returns the exit code: 0 = all read successfully, 1 = at least one error.
 pub fn run_once() -> i32 {
     attach_parent_console();
 
     let (config, config_error) = config::load();
     if let Some(err) = &config_error {
         eprintln!("{}", tr!("Konfiguration: {err}", "Configuration: {err}"));
-        // Kaputte Konfiguration ist ein Fehler, auch wenn danach nichts abgefragt wird.
+        // A broken configuration is an error even though nothing is queried afterward.
         return 1;
     }
     let state = AppState::new(config, config_error);
 
-    // Tauri bringt eine async-Laufzeit (tokio) mit; `block_on` wartet hier synchron.
+    // Tauri bundles an async runtime (tokio); `block_on` waits synchronously here.
     let snapshot = tauri::async_runtime::block_on(state.refresh());
     let now = Utc::now();
     let mut exit_code = 0;
@@ -75,8 +75,8 @@ pub fn run_once() -> i32 {
         );
     }
 
-    // Spaltenbreite nach der längsten Bezeichnung (mindestens 34 Zeichen).
-    // `chars().count()` statt `len()`: `len()` zählt Bytes, und "·" oder "ü" sind mehrere Bytes.
+    // Column width based on the longest label (at least 34 characters).
+    // `chars().count()` instead of `len()`: `len()` counts bytes, and "·" or "ü" are multi-byte.
     let width = snapshot
         .providers
         .iter()
@@ -87,8 +87,8 @@ pub fn run_once() -> i32 {
         .unwrap_or(0)
         .max(34);
 
-    // Nicht eingerichtete Anbieter sind kein Fehler: am Ende in einer Zeile sammeln,
-    // statt für jeden einen eigenen Block auszugeben.
+    // Unconfigured providers are not an error: collect them on one line at the end
+    // instead of printing a separate block for each.
     let mut not_configured = Vec::new();
     for provider in &snapshot.providers {
         if provider.configured == Some(false) {
@@ -115,7 +115,7 @@ pub fn run_once() -> i32 {
                 Some(at) => format!("{} ({})", format_reset(at, now), format_local(at)),
                 None => String::new(),
             };
-            // `{label:<width$}`: linksbündig auf `width` Zeichen auffüllen.
+            // `{label:<width$}`: left-align and pad to `width` characters.
             println!(
                 "  {label:<width$} {:>9}  {reset}",
                 format_percent(w.remaining_fraction)
@@ -138,7 +138,7 @@ pub fn run_once() -> i32 {
     exit_code
 }
 
-/// "Gemini Models · 5 Stunden" bzw. nur "5 Stunden" ohne Gruppe.
+/// "Gemini Models · 5 hours", or just "5 hours" without a group.
 fn window_label(w: &UsageWindow) -> String {
     match &w.group {
         Some(group) => format!("{group} · {}", w.label),
@@ -146,13 +146,24 @@ fn window_label(w: &UsageWindow) -> String {
     }
 }
 
-/// Listet die Workspaces aller konfigurierten ChatGPT-Anmeldungen auf (nur lesend)
-/// und schlägt passende Einträge für die config.toml vor.
+/// Lists the workspaces of all configured ChatGPT logins (read-only)
+/// and suggests matching entries for `config.toml`.
 pub fn list_chatgpt_workspaces() -> i32 {
     attach_parent_console();
     let (config, config_error) = config::load();
     if let Some(err) = &config_error {
         eprintln!("{}", tr!("Konfiguration: {err}", "Configuration: {err}"));
+        return 1;
+    }
+    // A disabled provider must not touch its credentials, not even from the CLI.
+    if !config.is_enabled("chatgpt", true) {
+        eprintln!(
+            "{}",
+            trs!(
+                "ChatGPT ist in der Konfiguration deaktiviert.",
+                "ChatGPT is disabled in the configuration."
+            )
+        );
         return 1;
     }
 
@@ -234,7 +245,7 @@ pub fn list_chatgpt_workspaces() -> i32 {
     exit_code
 }
 
-/// Name eines Workspaces; persönliche haben bei ChatGPT oft keinen.
+/// Display name of a workspace; personal ones in ChatGPT often have none.
 fn display_name(w: &providers::WorkspaceInfo) -> String {
     let name = w.name.as_deref().map(clean).unwrap_or_default();
     match name.trim() {
@@ -244,23 +255,23 @@ fn display_name(w: &providers::WorkspaceInfo) -> String {
     }
 }
 
-/// Steuerzeichen (Zeilenumbrüche, Terminal-Escape-Sequenzen) aus Server-Texten
-/// entfernen, bevor sie im Terminal landen.
+/// Strip control characters (newlines, terminal escape sequences) from server text
+/// before printing it to the terminal.
 fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// Text als gültiger TOML-String samt Anführungszeichen und Escapes.
-/// Das übernimmt das `toml`-Crate – von Hand vergisst man leicht `\` oder `'`.
+/// Format text as a valid TOML string with quotes and escapes.
+/// Handled by the `toml` crate – doing it manually makes it easy to miss `\` or `'`.
 fn toml_string(text: &str) -> String {
     toml::Value::String(text.to_string()).to_string()
 }
-/// Im Release-Build ist die App eine reine Fensteranwendung ohne Konsole.
-/// Damit `--once` trotzdem im aufrufenden Terminal schreibt, hängen wir uns
-/// an dessen Konsole an. Im Debug-Build hat die App ohnehin eine Konsole.
+/// In release builds the app is a pure GUI application without a console.
+/// Attach to the parent terminal's console so `--once` can still write to it.
+/// Debug builds already have a console.
 fn attach_parent_console() {
     #[cfg(all(windows, not(debug_assertions)))]
-    // `unsafe`: Aufruf einer Windows-C-Funktion, deren Regeln der Compiler nicht prüfen kann.
+    // `unsafe`: calling a Windows C API whose invariants the compiler cannot verify.
     unsafe {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         AttachConsole(ATTACH_PARENT_PROCESS);
@@ -273,8 +284,8 @@ mod tests {
 
     #[test]
     fn toml_snippet_survives_special_characters() {
-        // Workspace-Namen und Pfade mit Sonderzeichen müssen gültiges TOML ergeben
-        // (sonst startete ManaTray im Sicherheitsmodus).
+        // Workspace names and paths with special characters must produce valid TOML
+        // (otherwise ManaTray would start in safe mode).
         for text in [
             r#"Team "Nord""#,
             r"Firma\West",

@@ -1,18 +1,18 @@
-# Erzeugt icons/icon.ico (App-/Fenster-Icon, mehrere Größen) und icons/icon.png
-# aus der Vorlage icons/source/manatray-potion.png (mit Gemini generiert).
+# Generates icons/icon.ico (app/window icon, multiple sizes) and icons/icon.png
+# from the source artwork icons/source/manatray-potion.png (generated with Gemini).
 #
-# Die Vorlage hat einen dunklen Außenrand um eine abgerundete Kachel. Wir schneiden
-# die Kachel aus (-Crop: x y Breite Höhe in Pixeln der Vorlage) und machen die Ecken
-# mit eigener Rundung transparent.
+# The source image has a dark outer border around a rounded tile. We crop out
+# the tile (-Crop: x y width height in pixels of the source) and make the corners
+# transparent with our own rounding.
 #
-# Das Tray-Icon selbst wird zur Laufzeit in Rust gezeichnet (Torte je nach Kontingent).
-# Aufruf:  pwsh tools/make-icon.ps1
+# The tray icon itself is drawn at runtime in Rust (pie chart based on quota).
+# Usage:  pwsh tools/make-icon.ps1
 
 param(
     [string] $Source = (Join-Path (Split-Path -Parent $PSScriptRoot) 'icons/source/manatray-potion.png'),
     [int[]] $Crop = @(102, 102, 819, 819),
-    # Eckenradius als Anteil der Kantenlänge (etwas größer als in der Vorlage,
-    # damit keine dunklen Reste der alten Ecken stehen bleiben).
+    # Corner radius as a fraction of the edge length (slightly larger than in the
+    # source image so no dark remnants of the original corners remain).
     [double] $Radius = 0.22
 )
 
@@ -42,7 +42,7 @@ function New-IconPng([int]$size) {
     $g.PixelOffsetMode = 'HighQuality'
     $g.CompositingQuality = 'HighQuality'
 
-    # Kachel mit runden Ecken füllen: Ausschnitt der Vorlage als Textur.
+    # Fill rounded tile using the cropped region of the source image as a texture.
     $dest = New-Object System.Drawing.Rectangle 0, 0, $size, $size
     $srcRect = New-Object System.Drawing.Rectangle $Crop[0], $Crop[1], $Crop[2], $Crop[3]
     $tile = New-Object System.Drawing.Bitmap $size, $size
@@ -70,7 +70,7 @@ $src.Dispose()
 
 [System.IO.File]::WriteAllBytes((Join-Path $iconDir 'icon.png'), $pngs[256])
 
-# ICO-Datei mit eingebetteten PNGs (seit Windows Vista gültig)
+# ICO file with embedded PNGs (supported since Windows Vista)
 $ms = New-Object System.IO.MemoryStream
 $w = New-Object System.IO.BinaryWriter $ms
 $w.Write([UInt16]0); $w.Write([UInt16]1); $w.Write([UInt16]$sizes.Count)
@@ -86,4 +86,4 @@ foreach ($s in $sizes) {
 foreach ($s in $sizes) { $w.Write($pngs[$s]) }
 $w.Flush()
 [System.IO.File]::WriteAllBytes((Join-Path $iconDir 'icon.ico'), $ms.ToArray())
-Write-Host "Icons geschrieben nach $iconDir"
+Write-Host "Icons written to $iconDir"

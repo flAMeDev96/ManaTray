@@ -1,8 +1,8 @@
-// Im Release-Build kein Konsolenfenster öffnen (reine Tray-App).
+// Do not open a console window in release builds (tray-only app).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// `#[macro_use]`: Die Makros `tr!`/`trs!` aus i18n sind danach in allen
-// folgenden Modulen nutzbar. Deshalb steht dieses Modul ganz oben.
+// `#[macro_use]`: makes the `tr!`/`trs!` macros from i18n usable in all
+// subsequent modules. That is why this module is listed first.
 #[macro_use]
 mod i18n;
 
@@ -19,7 +19,7 @@ mod state;
 mod tray;
 
 fn main() {
-    // `collect` sammelt die Kommandozeilen-Argumente in einen Vec<String>.
+    // `collect` gathers the command-line arguments into a Vec<String>.
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
 

@@ -1,16 +1,16 @@
-//! DeepL API (Free und Pro): verbrauchte Zeichen im aktuellen Abrechnungszeitraum.
+//! DeepL API (Free and Pro): characters used in the current billing period.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen Doku (Stand Dez. 2026):
+//! UNTESTED with a real account -- built from the official docs (as of Dec 2026):
 //! https://developers.deepl.com/api-reference/usage-and-quota/check-usage-and-limits
 //!
-//! - `GET https://api-free.deepl.com/v2/usage` für Free-Keys (enden auf `:fx`),
-//!   sonst `GET https://api.deepl.com/v2/usage`.
-//! - Header `Authorization: DeepL-Auth-Key <key>`; eingeschränkte Keys brauchen `usage:read`.
-//! - Antwort: `character_count`, `character_limit`; bei Pro zusätzlich `end_time`
-//!   (Ende des Zeitraums, ISO-8601). `character_limit = 1000000000000` heißt "kein Limit".
-//! - Fehler: 403 = Key ungültig/fehlende Berechtigung, 429/529 = zu viele Anfragen.
-//! - Die Abfrage übersetzt nichts und verbraucht keine Zeichen (DeepL empfiehlt
-//!   sie selbst zum Überwachen).
+//! - `GET https://api-free.deepl.com/v2/usage` for Free keys (ending in `:fx`),
+//!   otherwise `GET https://api.deepl.com/v2/usage`.
+//! - Header `Authorization: DeepL-Auth-Key <key>`; scoped keys need `usage:read`.
+//! - Response: `character_count`, `character_limit`; Pro also includes `end_time`
+//!   (end of billing period, ISO-8601). `character_limit = 1000000000000` means "no limit".
+//! - Errors: 403 = invalid key / missing permission, 429/529 = too many requests.
+//! - This query translates nothing and consumes no characters (DeepL recommends
+//!   it for monitoring).
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -18,19 +18,20 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 
 use super::common::{
-    check_status, format_number, load_key, parse_time, unreachable, validate_api_key,
+    check_status, format_number, load_key, parse_time, remaining_from_used_ratio, unreachable,
+    validate_api_key,
 };
 use super::{Provider, http_client, read_json_limited};
 use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
-/// Der im Anmelde-Menü eingetragene API-Key (Credential Manager).
+/// The API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "deepl-api-key",
     validate: validate_key,
 };
 
-/// So meldet DeepL "kein Limit eingestellt".
+/// How DeepL signals "no limit configured".
 const NO_LIMIT: f64 = 1_000_000_000_000.0;
 
 pub struct DeepL {
@@ -45,7 +46,7 @@ impl Default for DeepL {
     }
 }
 
-/// Free-Keys enden auf ":fx" und gehören zu einem eigenen Server.
+/// Free keys end with ":fx" and belong to a separate server.
 fn usage_url(key: &str) -> &'static str {
     if key.ends_with(":fx") {
         "https://api-free.deepl.com/v2/usage"
@@ -85,7 +86,7 @@ impl Provider for DeepL {
             .await
             .map_err(|_| unreachable(host))?;
 
-        // DeepL meldet einen falschen Key mit 403 (nicht 401); 529 = überlastet.
+        // DeepL reports an invalid key with 403 (not 401); 529 = overloaded.
         match response.status() {
             StatusCode::FORBIDDEN => anyhow::bail!(tr!(
                 "API-Key ungültig oder ohne Recht usage:read (403)",
@@ -104,16 +105,16 @@ impl Provider for DeepL {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut Doku)
+// Response format (per docs)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct UsageResponse {
     character_count: Option<f64>,
     character_limit: Option<f64>,
-    /// Nur bei Pro: Ende des aktuellen Abrechnungszeitraums.
+    /// Pro only: end of the current billing period.
     end_time: Option<String>,
-    /// Nur bei Pro: Verbrauch und eigenes Limit *dieses* Keys (Kostenkontrolle).
+    /// Pro only: usage and separate limit for *this* key (cost control).
     api_key_character_count: Option<f64>,
     api_key_character_limit: Option<f64>,
 }
@@ -124,9 +125,9 @@ impl UsageResponse {
         let limit = self.character_limit.filter(|v| v.is_finite() && *v > 0.0);
         let unlimited = limit.is_some_and(|l| l >= NO_LIMIT);
 
-        // Ein Anteil nur mit bekanntem Verbrauch *und* echtem Limit.
+        // Only compute a fraction when both usage *and* a real limit are known.
         let remaining_fraction = match (used, limit) {
-            (Some(u), Some(l)) if !unlimited => Some((1.0 - u / l).clamp(0.0, 1.0)),
+            (Some(u), Some(l)) if !unlimited => remaining_from_used_ratio(u / l),
             _ => None,
         };
         let detail = match (used, limit) {
@@ -149,14 +150,14 @@ impl UsageResponse {
             group: None,
             label: trs!("Zeichen", "Characters").to_string(),
             remaining_fraction,
-            // Free nennt kein Datum; nicht raten (der Zeitraum beginnt am Anmeldetag).
+            // Free does not report a date; don't guess (the period starts on the signup date).
             resets_at,
             detail: Some(detail),
             collapsed: false,
         }];
 
-        // Ein Konto ohne Limit kann trotzdem einen Key mit eigenem Limit haben, der
-        // schon ausgeschöpft ist: dann ein zweites Fenster nur für diesen Key.
+        // An unlimited account can still have a key with its own limit that is
+        // already exhausted: show a second window just for this key.
         let key_used = self
             .api_key_character_count
             .filter(|v| v.is_finite() && *v >= 0.0);
@@ -167,7 +168,7 @@ impl UsageResponse {
             windows.push(UsageWindow {
                 group: None,
                 label: trs!("Zeichen (dieser Key)", "Characters (this key)").to_string(),
-                remaining_fraction: Some((1.0 - u / l).clamp(0.0, 1.0)),
+                remaining_fraction: remaining_from_used_ratio(u / l),
                 resets_at,
                 detail: Some(tr!(
                     "{} von {} übrig",
@@ -187,9 +188,20 @@ impl UsageResponse {
     }
 }
 
-/// DeepL-Keys sind UUIDs, Free-Keys mit Endung ":fx". Kein festes Präfix.
+/// DeepL keys are UUIDs, with Free keys ending in ":fx". No fixed prefix.
 fn validate_key(key: &str) -> Result<&str> {
-    validate_api_key(key, &[])
+    let key = key.trim();
+    // The shared check rejects ":fx" as a DeepL key pasted into another
+    // provider's field, so check the part before the suffix here.
+    let base = key.strip_suffix(":fx").unwrap_or(key);
+    // The shared check trims; the part before ":fx" must not have spaces at all.
+    if validate_api_key(base, &[])?.len() != base.len() {
+        anyhow::bail!(tr!(
+            "Der Key enthält ungültige Zeichen (nur den Wert ohne Leerzeichen einfügen)",
+            "The key contains invalid characters (paste only the value without spaces)"
+        ));
+    }
+    Ok(key)
 }
 
 #[cfg(test)]
@@ -204,14 +216,14 @@ mod tests {
 
     #[test]
     fn free_example_from_docs() {
-        // Beispiel aus der offiziellen Doku.
+        // Example from the official docs.
         let usage = parse(
             r#"{"character_count": 180118, "character_limit": 1250000}"#,
             true,
         );
         let w = &usage.windows[0];
         assert_eq!(usage.plan.as_deref(), Some("Free"));
-        assert!((w.remaining_fraction.unwrap() - (1.0 - 180118.0 / 1250000.0)).abs() < 1e-9);
+        assert!((w.remaining_fraction.unwrap() - (1.0 - 180118.0 / 1250000.0)).abs() < 1e-4);
         assert_eq!(
             w.detail.as_deref(),
             Some("1.069.882 von 1.250.000 Zeichen übrig")
@@ -221,7 +233,7 @@ mod tests {
 
     #[test]
     fn pro_without_limit_has_end_time() {
-        // Gekürztes Pro-Beispiel aus der offiziellen OpenAPI-Datei.
+        // Shortened Pro example from the official OpenAPI file.
         let usage = parse(
             r#"{"character_count": 5947223, "character_limit": 1000000000000,
                 "api_key_character_count": 636, "api_key_character_limit": 1000000000000,
@@ -259,7 +271,7 @@ mod tests {
             "https://api-free.deepl.com/v2/usage"
         );
         assert_eq!(usage_url("0000-1111"), "https://api.deepl.com/v2/usage");
-        // Erfundene Werte.
+        // Fabricated values.
         assert!(validate_key("01234567-89ab-cdef-0123-456789abcdef:fx").is_ok());
         assert!(validate_key("hf_abcdefgh12345678").is_err());
     }

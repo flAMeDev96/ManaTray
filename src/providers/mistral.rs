@@ -1,33 +1,33 @@
-//! Mistral (Vibe und API): monatliche und rollierende Budget-Kontingente.
+//! Mistral (Vibe and API): monthly and rolling budget quotas.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen Beta-Billing-Doku,
-//! OpenAPI-Spezifikation und Mistrals eigener CLI (`mistralai/mistral-vibe`,
-//! Stand Dez. 2026):
+//! UNTESTED with a real account – built from the official beta billing docs,
+//! OpenAPI specification, and Mistral's own CLI (`mistralai/mistral-vibe`,
+//! as of Dec 2026):
 //! - https://docs.mistral.ai/api/endpoint/beta/billing
 //! - https://github.com/mistralai/mistral-vibe
 //!
-//! Endpunkt (rein lesend):
+//! Endpoint (read-only):
 //! - `GET https://api.mistral.ai/v1/billing/budget`
 //!
-//! Authentifizierung & Header:
+//! Authentication & headers:
 //! - `Authorization: Bearer <key>`, `Accept: application/json`.
-//! - Normaler Benutzer-API-Key aus der Studio-Konsole (`console.mistral.ai/api-keys`)
-//!   oder Vibe-Key (`chat.mistral.ai/code/extensions`), KEIN Enterprise-Admin-Key.
+//! - Regular user API key from the Studio console (`console.mistral.ai/api-keys`)
+//!   or Vibe key (`chat.mistral.ai/code/extensions`), NOT an Enterprise admin key.
 //!
-//! Antwort & Felder:
-//! - `vibe_budget` (Gruppe „Vibe“, zuerst angezeigt) und `api_budget` (Gruppe „API“),
-//!   beide optional/nullable. Budgets mit fehlendem oder `<= 0` `initial_budget`
-//!   werden wie in Mistrals CLI übersprungen.
-//! - `BudgetDetail`: `usage_percentage` (0–100, verbrauchte Prozent, kann > 100 sein),
-//!   `initial_budget`, `currency` (optional, z. B. `"EUR"`), `reset_at` (ISO-8601),
-//!   optional `payg_enabled` und `windows`.
-//! - `BudgetWindow`: `name` (`"5h"`, `"week"`, `"month"`, `"seat_month"` oder andere),
-//!   `counts_for`, `amount`, `used`, `usage_percentage`, `resets_at` (ISO-8601 oder
-//!   `null`). Zahlen werden sowohl als JSON-Zahl als auch als Zahlen-String akzeptiert
-//!   (die Doku-Beispiele zeigen Strings, das OpenAPI-Schema Zahlen).
-//! - Fehler: 401 = Key ungültig/abgelaufen, 403 = kein Budget sichtbar (Seat oder
-//!   Berechtigung fehlt), 404 = Billing-API nicht verfügbar, 429 = zu viele Anfragen;
-//!   bleibt nach dem Überspringen kein Budget übrig, erscheint ein eigener Fehlertext.
+//! Response & fields:
+//! - `vibe_budget` (group "Vibe", shown first) and `api_budget` (group "API"),
+//!   both optional/nullable. Budgets with missing or `<= 0` `initial_budget`
+//!   are skipped just like in Mistral's CLI.
+//! - `BudgetDetail`: `usage_percentage` (0–100, used percent, may be > 100),
+//!   `initial_budget`, `currency` (optional, e.g. `"EUR"`), `reset_at` (ISO 8601),
+//!   optional `payg_enabled` and `windows`.
+//! - `BudgetWindow`: `name` (`"5h"`, `"week"`, `"month"`, `"seat_month"`, or others),
+//!   `counts_for`, `amount`, `used`, `usage_percentage`, `resets_at` (ISO 8601 or
+//!   `null`). Numbers are accepted both as JSON numbers and numeric strings
+//!   (the doc examples show strings, the OpenAPI schema shows numbers).
+//! - Errors: 401 = key invalid/expired, 403 = no budget visible (seat or
+//!   permission missing), 404 = billing API unavailable, 429 = too many requests;
+//!   if no budget remains after skipping, a dedicated error message is returned.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -45,7 +45,7 @@ use crate::secrets::Secret;
 const HOST: &str = "api.mistral.ai";
 const BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
 
-/// Der im Anmelde-Menü eingetragene API-Key (Credential Manager).
+/// API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "mistral-api-key",
     validate: validate_key,
@@ -95,7 +95,7 @@ impl Provider for Mistral {
     }
 }
 
-/// Eigene Meldungen für 403 und 404; 401, 429 und sonstige Codes übernimmt `check_status`.
+/// Custom messages for 403 and 404; 401, 429, and other codes are handled by `check_status`.
 fn check_response_status(status: StatusCode) -> Result<()> {
     match status {
         StatusCode::FORBIDDEN => bail!(tr!(
@@ -111,7 +111,7 @@ fn check_response_status(status: StatusCode) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut offizieller Beta-Billing-Doku / OpenAPI)
+// Response format (per official beta billing docs / OpenAPI)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -122,26 +122,26 @@ struct BudgetResponse {
     vibe_budget: Option<BudgetDetail>,
 }
 
-/// Optionale Zusatzfelder wie `payg_enabled` überspringt serde automatisch.
+/// Optional extra fields like `payg_enabled` are skipped by serde automatically.
 #[derive(Deserialize)]
 struct BudgetDetail {
-    /// `serde_json::Value`, weil die Doku-Beispiele Zahlen als Strings zeigen
-    /// (`"42.5"`), das OpenAPI-Schema aber echte Zahlen (`42.5`).
+    /// `serde_json::Value` because the doc examples show numbers as strings
+    /// (`"42.5"`), whereas the OpenAPI schema uses real numbers (`42.5`).
     #[serde(default)]
     usage_percentage: Option<Value>,
     #[serde(default)]
     initial_budget: Option<Value>,
     #[serde(default)]
     currency: Option<String>,
-    /// Im Budget heißt das Feld `reset_at` (Einzahl), in den Fenstern `resets_at`.
+    /// On the budget the field is `reset_at` (singular), on windows it is `resets_at`.
     #[serde(default)]
     reset_at: Option<String>,
-    /// `Option<Vec<_>>` statt `Vec<_>`, damit auch `"windows": null` sauber landet.
+    /// `Option<Vec<_>>` instead of `Vec<_>` so `"windows": null` deserializes cleanly.
     #[serde(default)]
     windows: Option<Vec<BudgetWindow>>,
 }
 
-/// `counts_for` wird nicht angezeigt und daher von serde übersprungen.
+/// `counts_for` is not displayed and is therefore skipped by serde.
 #[derive(Deserialize)]
 struct BudgetWindow {
     #[serde(default)]
@@ -159,7 +159,7 @@ struct BudgetWindow {
 impl BudgetResponse {
     fn into_usage(self) -> Result<ProviderUsage> {
         let mut windows = Vec::new();
-        // Feste Reihenfolge: zuerst Vibe, danach API.
+        // Fixed order: Vibe first, then API.
         if let Some(vibe) = self.vibe_budget {
             windows.extend(vibe.into_windows("Vibe"));
         }
@@ -184,7 +184,7 @@ impl BudgetResponse {
 
 impl BudgetDetail {
     fn into_windows(self, group: &str) -> Vec<UsageWindow> {
-        // Wie in Mistrals CLI: Budgets ohne positives Startkontingent werden übersprungen.
+        // Just like Mistral's CLI: budgets without a positive initial allowance are skipped.
         let Some(initial_budget) = parse_number(self.initial_budget.as_ref()).filter(|&v| v > 0.0)
         else {
             return Vec::new();
@@ -194,7 +194,7 @@ impl BudgetDetail {
             .currency
             .as_deref()
             .map(str::trim)
-            // Nur echte ISO-4217-Codes ("EUR"), kein beliebiger Servertext.
+            // Only valid ISO 4217 codes ("EUR"), no arbitrary server text.
             .filter(|c| c.len() == 3 && c.chars().all(|ch| ch.is_ascii_uppercase()));
 
         let windows = self.windows.unwrap_or_default();
@@ -205,7 +205,7 @@ impl BudgetDetail {
                 .collect();
         }
 
-        // Ohne Einzelfenster zeigen wir das Budget selbst als Monatsfenster.
+        // Without individual windows, show the budget itself as a monthly window.
         let detail = format_with_currency(
             tr!("Budget {}", "Budget {}", format_amount(initial_budget)),
             currency,
@@ -248,8 +248,8 @@ impl BudgetWindow {
     }
 }
 
-/// Liest eine endliche Zahl aus einem JSON-Wert – egal ob Zahl (`42.5`) oder
-/// Zahlen-String (`"42.5"`). Unlesbare Werte ergeben `None` statt `0.0`.
+/// Parses a finite number from a JSON value – whether a number (`42.5`) or
+/// numeric string (`"42.5"`). Unparseable values yield `None` instead of `0.0`.
 fn parse_number(value: Option<&Value>) -> Option<f64> {
     let n = match value? {
         Value::Number(num) => num.as_f64()?,
@@ -259,9 +259,9 @@ fn parse_number(value: Option<&Value>) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
-/// Betrag mit zwei Nachkommastellen: Deutsch `"120,00"`, Englisch `"120.00"`.
+/// Amount with two decimal places: German `"120,00"`, English `"120.00"`.
 fn format_amount(value: f64) -> String {
-    // `-0.0` normalisieren, damit niemals "-0,00" erscheint.
+    // Normalize `-0.0` so "-0,00" / "-0.00" never appears.
     let value = if value == 0.0 { 0.0 } else { value };
     let text = format!("{value:.2}");
     match crate::i18n::current() {
@@ -270,7 +270,7 @@ fn format_amount(value: f64) -> String {
     }
 }
 
-/// Hängt die Währung an, wenn sie vorhanden ist (ohne hängendes Leerzeichen bei `None`).
+/// Appends the currency if present (without a trailing space when `None`).
 fn format_with_currency(text: String, currency: Option<&str>) -> String {
     match currency {
         Some(curr) => format!("{text} {curr}"),
@@ -278,8 +278,8 @@ fn format_with_currency(text: String, currency: Option<&str>) -> String {
     }
 }
 
-/// Übersetzt bekannte Fensternamen; unbekannte (künftige) werden zu "Kontingent",
-/// damit kein beliebiger Servertext als Beschriftung im Panel landet.
+/// Translates known window names; unknown (future) ones become "Quota",
+/// so no arbitrary server text ends up as a label in the panel.
 fn window_label(name: Option<&str>) -> String {
     let trimmed = name.map(str::trim).unwrap_or("");
     match trimmed.to_ascii_lowercase().as_str() {
@@ -290,8 +290,8 @@ fn window_label(name: Option<&str>) -> String {
     }
 }
 
-/// Mistral-Keys (Studio oder Vibe) haben kein festes Präfix; die gemeinsame
-/// Prüfung entfernt Rand-Leerzeichen und lehnt fremde Formate ab.
+/// Mistral keys (Studio or Vibe) have no fixed prefix; the shared
+/// check trims surrounding whitespace and rejects foreign formats.
 fn validate_key(key: &str) -> Result<&str> {
     validate_api_key(key, &[])
 }
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn openapi_example() {
-        // Beispiel aus der offiziellen OpenAPI-Spezifikation.
+        // Example from the official OpenAPI specification.
         let json = r#"{"api_budget":{"usage_percentage":42.5,"initial_budget":300.0,"currency":"EUR","reset_at":"2026-08-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"week","counts_for":"user","amount":300.0,"used":120.0,"usage_percentage":40.0,"resets_at":"2026-12-14T09:00:00Z"}]},"vibe_budget":{"usage_percentage":42.5,"initial_budget":300.0,"currency":"EUR","reset_at":"2026-08-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"week","counts_for":"user","amount":300.0,"used":120.0,"usage_percentage":40.0,"resets_at":"2026-12-14T09:00:00Z"}]}}"#;
 
         let usage = parse(json).unwrap();
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(usage.source.as_deref(), Some("Mistral API"));
         assert_eq!(usage.windows.len(), 2);
 
-        // Reihenfolge: Vibe zuerst, dann API.
+        // Order: Vibe first, then API.
         let vibe = &usage.windows[0];
         assert_eq!(vibe.group.as_deref(), Some("Vibe"));
         assert_eq!(vibe.label, "Woche");
@@ -348,8 +348,8 @@ mod tests {
 
     #[test]
     fn string_numbers_clamping_and_invalid_values() {
-        // Die Doku-Beispiele liefern Zahlen als Strings; Überziehung (> 100 %) ergibt 0.0,
-        // unlesbare Prozentwerte ergeben `None` ("unbekannt"), niemals 0.0.
+        // Doc examples return numbers as strings; over-quota (> 100%) yields 0.0,
+        // unparseable percentages yield `None` ("unknown"), never 0.0.
         let json = r#"{
             "vibe_budget": {
                 "usage_percentage": "42.5",
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn skipped_zero_missing_budgets_and_error_envelope() {
-        // Ein Budget mit initial_budget == 0 wird übersprungen, das andere bleibt sichtbar.
+        // A budget with initial_budget == 0 is skipped while the other remains visible.
         let partial = parse(
             r#"{
                 "vibe_budget": {"usage_percentage": 0, "initial_budget": 0, "currency": "EUR"},
@@ -478,7 +478,7 @@ mod tests {
         );
         assert_eq!(parse(r#"{}"#).unwrap_err().to_string(), expected);
 
-        // Fehler-Umschlag vom Server: Servertext darf nie in der Meldung erscheinen.
+        // Error envelope from server: server text must never appear in the message.
         let err = parse(r#"{"message": "GEHEIMER_SERVERTEXT", "detail": "internal"}"#)
             .unwrap_err()
             .to_string();
@@ -526,7 +526,7 @@ mod tests {
             Some("50,00 von 200,00 EUR verbraucht")
         );
 
-        // Unbekannte Fensternamen werden zu "Kontingent" (kein Servertext im Panel).
+        // Unknown window names become "Kontingent" / "Quota" (no server text in the panel).
         assert_eq!(usage.windows[1].label, "Kontingent");
         assert!(usage.windows[1].resets_at.is_none());
         assert_eq!(
@@ -534,7 +534,7 @@ mod tests {
             Some("5,00 von 20,00 EUR verbraucht")
         );
 
-        // Leerer Name bekommt einen lesbaren Fallback statt leerer Beschriftung.
+        // Empty name gets a readable fallback instead of a blank label.
         assert_eq!(usage.windows[2].label, "Kontingent");
         assert_eq!(usage.windows[2].remaining_fraction, Some(1.0));
         assert!(usage.windows[2].resets_at.is_none());
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn key_validation() {
-        // Erfundene Werte, keine echten Keys.
+        // Fake values, not real keys.
         assert_eq!(
             validate_key(" abcd1234efgh5678ijkl9012 ").unwrap(),
             "abcd1234efgh5678ijkl9012"
@@ -588,7 +588,7 @@ mod tests {
             "vibe_0123456789abcdef"
         );
 
-        // Fremde Präfixe, zu kurz oder ungültige Header-Zeichen -> abgelehnt.
+        // Foreign prefixes, too short, or invalid header characters -> rejected.
         assert!(validate_key("hf_abcdefgh12345678").is_err());
         assert!(validate_key("sk-abcdefgh12345678").is_err());
         assert!(validate_key("sk-ant-abcdefgh123456").is_err());

@@ -1,36 +1,36 @@
-//! Kimi Code: Kontingente für 5-Stunden-, Wochen- und Monatsfenster (gesamt und
+//! Kimi Code: quotas for 5-hour, weekly, and monthly windows (total and
 //! Kimi Code).
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der herstellereigenen Kimi-Code-CLI
-//! (Stand Dez. 2026, keine offizielle REST-Doku):
+//! UNTESTED with a real account – built from the vendor's Kimi Code CLI
+//! (as of Dec 2026, no official REST docs):
 //! https://github.com/MoonshotAI/kimi-code (`packages/account/src/managed-usage.ts`)
 //!
-//! Endpunkte (rein lesend, Auswahl über `[providers.kimi] region` in `config.toml`):
-//! - Standard (alles außer `"global"`, Hersteller-Standard):
+//! Endpoints (read-only, selected via `[providers.kimi] region` in `config.toml`):
+//! - Default (anything other than `"global"`, vendor default):
 //!   `GET https://api.kimi.com/coding/v1/usages`
 //! - `region = "global"`:
 //!   `GET https://api.kimi.ai/coding/v1/usages`
 //!
-//! Authentifizierung & Header:
+//! Authentication & headers:
 //! - `Authorization: Bearer <key>`, `Accept: application/json`.
-//! - Wichtig: Es muss ein Kimi-Code-API-Key aus der Kimi-Code-Konsole sein,
-//!   KEIN Pay-as-you-go-Key von `platform.moonshot.ai`.
+//! - Important: must be a Kimi Code API key from the Kimi Code console,
+//!   NOT a pay-as-you-go key from `platform.moonshot.ai`.
 //!
-//! Antwort & Felder:
-//! - `usages` enthält bis zu vier optionale Fenster in fester Reihenfolge:
-//!   - `limit_5h` → 5 Stunden
-//!   - `limit_7d` → Woche
-//!   - `limit_month_total` → Monat (gesamt)
-//!   - `limit_month_code` → Monat (Kimi Code)
-//! - Pro Fenster: `used_ratio` = verbrauchter Anteil (`0.0`–`1.0`, als Zahl oder
-//!   Zahlen-String; Rest = `1.0 - used_ratio`, auf `0.0..=1.0` begrenzt) und
-//!   `reset_time` (RFC-3339-Zeitstempel, ggf. mit Nanosekunden; unlesbare Werte
-//!   werden ignoriert).
-//! - Ein optionales `boosterWallet`-Objekt (sowie `goods_version`) wird bewusst
-//!   ignoriert.
-//! - Fehler: 401 = Key ungültig/abgelaufen, 404 = Nutzung für diesen Plan nicht
-//!   abrufbar, 403/429/sonstige über `check_status`, fehlende/leere `usages` =
-//!   Fehler („keine Nutzungsdaten (Kimi-Code-Abo aktiv?)“).
+//! Response & fields:
+//! - `usages` contains up to four optional windows in fixed order:
+//!   - `limit_5h` → 5 hours
+//!   - `limit_7d` → Week
+//!   - `limit_month_total` → Month (total)
+//!   - `limit_month_code` → Month (Kimi Code)
+//! - Per window: `used_ratio` = used share (`0.0`–`1.0`, as a number or
+//!   numeric string; remaining = `1.0 - used_ratio`, clamped to `0.0..=1.0`) and
+//!   `reset_time` (RFC 3339 timestamp, possibly with nanoseconds; unparseable values
+//!   are ignored).
+//! - An optional `boosterWallet` object (as well as `goods_version`) is intentionally
+//!   ignored.
+//! - Errors: 401 = key invalid/expired, 404 = usage not available for this plan,
+//!   403/429/others via `check_status`, missing/empty `usages` =
+//!   error ("no usage data (Kimi Code plan active?)").
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -45,19 +45,19 @@ use crate::config::Config;
 use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
-/// Der im Anmelde-Menü eingetragene Kimi-Code-API-Key (Credential Manager).
+/// Kimi Code API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "kimi-code-api-key",
     validate: validate_key,
 };
 
-/// Server-Region aus `[providers.kimi] region`.
-/// `Copy` erlaubt das einfache Weitergeben als Wert ohne `.clone()`.
+/// Server region from `[providers.kimi] region`.
+/// `Copy` allows passing it by value without `.clone()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Region {
-    /// Hersteller-Standard (`api.kimi.com`).
+    /// Vendor default (`api.kimi.com`).
     Default,
-    /// Internationale Domain (`region = "global"`, `api.kimi.ai`).
+    /// International domain (`region = "global"`, `api.kimi.ai`).
     Global,
 }
 
@@ -90,8 +90,8 @@ pub struct Kimi {
 }
 
 impl Kimi {
-    /// Liest `[providers.kimi] region` aus der Konfiguration (`"global"` →
-    /// `api.kimi.ai`, alles andere → Hersteller-Standard `api.kimi.com`).
+    /// Reads `[providers.kimi] region` from config (`"global"` →
+    /// `api.kimi.ai`, anything else → vendor default `api.kimi.com`).
     pub fn from_config(config: &Config) -> Kimi {
         let region = config
             .providers
@@ -137,7 +137,7 @@ impl Provider for Kimi {
     }
 }
 
-/// Eigene Meldung für 404; 401 und alle übrigen Fehler übernimmt `check_status`.
+/// Custom message for 404; 401 and all other errors are handled by `check_status`.
 fn check_response_status(status: StatusCode, host: &str) -> Result<()> {
     match status {
         StatusCode::NOT_FOUND => bail!(tr!(
@@ -149,12 +149,12 @@ fn check_response_status(status: StatusCode, host: &str) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut Kimi-Code-CLI: packages/account/src/managed-usage.ts)
+// Response format (per Kimi Code CLI: packages/account/src/managed-usage.ts)
 // ---------------------------------------------------------------------------
 
-/// Ein optionales `boosterWallet`-Objekt (sowie `goods_version`) existiert in
-/// der Antwort, wird hier aber bewusst ignoriert – serde überspringt nicht
-/// aufgeführte Felder automatisch.
+/// An optional `boosterWallet` object (as well as `goods_version`) exists in
+/// the response, but is intentionally ignored here – serde skips unlisted
+/// fields automatically.
 #[derive(Deserialize)]
 struct UsageResponse {
     #[serde(default)]
@@ -175,8 +175,8 @@ struct Usages {
 
 #[derive(Deserialize)]
 struct LimitWindow {
-    /// `serde_json::Value`, weil `used_ratio` als Zahl (`0.3`) oder als
-    /// Zahlen-String (`"0.3"`) ankommen kann.
+    /// `serde_json::Value` because `used_ratio` can arrive as a number (`0.3`) or a
+    /// numeric string (`"0.3"`).
     #[serde(default)]
     used_ratio: Option<Value>,
     #[serde(default)]
@@ -205,7 +205,7 @@ impl UsageResponse {
             ));
         };
 
-        // Feste Anzeigereihenfolge; `flatten()` wirft fehlende (`None`) Fenster heraus.
+        // Fixed display order; `flatten()` drops missing (`None`) windows.
         let windows: Vec<UsageWindow> = [
             usages
                 .limit_5h
@@ -239,9 +239,9 @@ impl UsageResponse {
     }
 }
 
-/// Rechnet einen verbrauchten Anteil (`0.0`–`1.0`, als Zahl oder Zahlen-String)
-/// in den Restanteil um (`1.0 - used`, auf `0.0..=1.0` begrenzt).
-/// Fehlende oder unlesbare Werte ergeben `None` ("unbekannt"), niemals `0.0`.
+/// Converts a used share (`0.0`–`1.0`, as a number or numeric string)
+/// into the remaining fraction (`1.0 - used`, clamped to `0.0..=1.0`).
+/// Missing or unparseable values yield `None` ("unknown"), never `0.0`.
 fn remaining_from_used_ratio(value: Option<&Value>) -> Option<f64> {
     let used = match value? {
         Value::Number(n) => n.as_f64()?,
@@ -251,8 +251,8 @@ fn remaining_from_used_ratio(value: Option<&Value>) -> Option<f64> {
     common::remaining_from_used_ratio(used)
 }
 
-/// Kimi-Code-Keys haben kein festes Präfix; die gemeinsame Basisprüfung entfernt
-/// Rand-Leerzeichen und lehnt fremde Formate sowie ungültige Zeichen ab.
+/// Kimi Code keys have no fixed prefix; the shared base check trims
+/// surrounding whitespace and rejects foreign formats and invalid characters.
 fn validate_key(key: &str) -> Result<&str> {
     validate_api_key_allowing(key, &["sk-"])
 }
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn vendor_example() {
-        // Wörtliches Beispiel aus den Tests der Kimi-Code-CLI.
+        // Verbatim example from the Kimi Code CLI tests.
         let json = r#"{"goods_version":2,"usages":{"limit_5h":{"used_ratio":0.3,"reset_time":"2026-09-11T18:00:00Z"},"limit_7d":{"used_ratio":0.2,"reset_time":"2026-09-17T00:00:00Z"},"limit_month_total":{"used_ratio":0.4,"reset_time":"2026-10-01T00:00:00Z"},"limit_month_code":{"used_ratio":0.25,"reset_time":"2026-10-01T00:00:00Z"}}}"#;
 
         let usage = parse(json).unwrap();
@@ -326,12 +326,12 @@ mod tests {
         assert_eq!(usage.windows.len(), 4);
         assert!((usage.windows[0].remaining_fraction.unwrap() - 0.7).abs() < 1e-9);
         assert_eq!(usage.windows[1].remaining_fraction, Some(0.0));
-        // Negativer Anteil ist unsinnig: unbekannt statt 100 %.
+        // Negative share makes no sense: unknown instead of 100%.
         assert_eq!(usage.windows[2].remaining_fraction, None);
-        // Ungültiger Wert wird `None` ("unbekannt"), niemals `0.0`.
+        // Invalid value becomes `None` ("unknown"), never `0.0`.
         assert_eq!(usage.windows[3].remaining_fraction, None);
 
-        // Auch NaN, Infinity, null oder fehlendes Feld ergeben `None`.
+        // NaN, Infinity, null, or a missing field also yield `None`.
         let unknown = parse(
             r#"{
                 "usages": {
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn missing_windows_and_booster_wallet_ignored() {
-        // Nur zwei Fenster vorhanden, plus optionales `boosterWallet`-Objekt.
+        // Only two windows present, plus optional `boosterWallet` object.
         let json = r#"{
             "goods_version": 2,
             "boosterWallet": {"balance": 500, "currency": "CNY"},
@@ -400,7 +400,7 @@ mod tests {
         );
         assert_eq!(parse(r#"{}"#).unwrap_err().to_string(), expected);
 
-        // Fehler-Umschlag vom Server: Servertext darf nie in der Meldung erscheinen.
+        // Error envelope from server: server text must never appear in the message.
         let err = parse(r#"{"error": {"message": "GEHEIMER_SERVERTEXT"}}"#)
             .unwrap_err()
             .to_string();
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn key_validation() {
-        // Erfundene Werte, keine echten Keys.
+        // Fake values, not real keys.
         assert_eq!(
             validate_key(" kimi_0123456789abcdef ").unwrap(),
             "kimi_0123456789abcdef"
@@ -475,9 +475,9 @@ mod tests {
             "kc-0123456789abcdef"
         );
 
-        // Fremde Präfixe, zu kurz oder unerlaubte Header-Zeichen -> abgelehnt.
+        // Foreign prefixes, too short, or disallowed header characters -> rejected.
         assert!(validate_key("hf_abcdefgh123456").is_err());
-        // "sk-…" ist erlaubt: Das Key-Format von Kimi Code ist nicht dokumentiert.
+        // "sk-..." is allowed: Kimi Code's key format is undocumented.
         assert!(validate_key("sk-abcdefgh123456").is_ok());
         assert!(validate_key("ghp_abcdefgh1234").is_err());
         assert!(validate_key("kurz").is_err());

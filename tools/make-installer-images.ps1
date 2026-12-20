@@ -1,9 +1,9 @@
-# Erzeugt die Bilder für den Installer (NSIS) aus der Illustration docs/art/sidebar-raw.png
-# (mit Gemini generiert) und dem App-Icon:
-#   icons/installer/sidebar.bmp  164 × 314  (linke Seite auf Willkommens-/Abschlussseite)
-#   icons/installer/header.bmp   150 × 57   (oben rechts auf den übrigen Seiten)
-# NSIS verlangt BMP-Dateien (24 Bit).
-# Aufruf:  pwsh tools/make-installer-images.ps1
+# Generates the installer images (NSIS) from the illustration docs/art/sidebar-raw.png
+# (generated with Gemini) and the app icon:
+#   icons/installer/sidebar.bmp  164 x 314  (left side on welcome/finish pages)
+#   icons/installer/header.bmp   150 x 57   (top right on the remaining pages)
+# NSIS requires 24-bit BMP files.
+# Usage:  pwsh tools/make-installer-images.ps1
 
 Add-Type -AssemblyName System.Drawing
 
@@ -29,11 +29,11 @@ function Get-Font([float]$size, [string]$style = 'Bold') {
     return New-Object System.Drawing.Font 'Arial', $size, ([System.Drawing.FontStyle]$style), ([System.Drawing.GraphicsUnit]::Pixel)
 }
 
-# --- Seitenbild: Illustration mittig zuschneiden, Name und Untertitel unten -----------
+# --- Sidebar image: center-crop illustration, name and subtitle at the bottom --------
 $art = [System.Drawing.Image]::FromFile((Join-Path $root 'docs/art/sidebar-raw.png'))
 $w = 164; $h = 314
 $bmp, $g = New-Canvas $w $h
-# Ausschnitt mit dem Seitenverhältnis 164:314, oben leicht versetzt (Flasche bleibt sichtbar).
+# Crop with 164:314 aspect ratio, shifted slightly upward (keeps the bottle visible).
 $cropW = [int]($art.Height * $w / $h)
 $cropX = [int](($art.Width - $cropW) / 2)
 $cropH = $art.Height
@@ -51,7 +51,7 @@ $g.Dispose()
 $bmp.Save((Join-Path $outDir 'sidebar.bmp'), [System.Drawing.Imaging.ImageFormat]::Bmp)
 $bmp.Dispose()
 
-# --- Kopfbild: heller Hintergrund (wie die Kopfzeile des Installers), Icon rechts --------
+# --- Header image: white background (matching the installer header), icon on right ---
 $w = 150; $h = 57
 $bmp, $g = New-Canvas $w $h
 $g.Clear([System.Drawing.Color]::White)
@@ -63,4 +63,4 @@ $g.Dispose()
 $bmp.Save((Join-Path $outDir 'header.bmp'), [System.Drawing.Imaging.ImageFormat]::Bmp)
 $bmp.Dispose()
 
-Write-Host "Installer-Bilder geschrieben nach $outDir"
+Write-Host "Installer images written to $outDir"

@@ -1,5 +1,5 @@
-/* Farben angelehnt an Windows 11 (dunkles Design). Die Akzentfarbe kommt aus
-   Windows (main.js setzt --sys-accent-…); ohne sie gilt das Windows-Standardblau. */
+/* Colors inspired by Windows 11 (dark theme). The accent color comes from
+   Windows (main.js sets --sys-accent-…); without it, Windows default blue applies. */
 :root {
   --bg: #202020;
   --card: #2b2b2b;
@@ -9,7 +9,7 @@
   --track: #454545;
   --accent: var(--sys-accent-on-dark, #60cdff);
   --on-accent: var(--sys-on-accent-on-dark, #000000);
-  /* Durchscheinender Modus (Klasse .translucent): Tönung über dem Acrylic-Effekt. */
+  /* Translucent mode (class .translucent): tint over the Acrylic effect. */
   --tint: rgba(32, 32, 32, 0.68);
   --layer: rgba(255, 255, 255, 0.055);
   --layer-border: rgba(255, 255, 255, 0.08);
@@ -18,7 +18,7 @@
   --red: #e85454;
   --gray: #969ba5;
 
-  /* Markenfarben je Anbieter. --brand färbt Streifen und Balken. */
+  /* Brand colors per provider. --brand colors the accent stripe and progress bars. */
   --brand-claude: #d97757;
   --brand-antigravity: linear-gradient(90deg, #4285f4, #9b72cb 60%, #d96570);
   --brand-antigravity-solid: #8f8cf0;
@@ -36,8 +36,8 @@
   color-scheme: dark;
 }
 
-/* Helles Schema. Welches gilt, entscheidet theme.js über data-theme am <html>:
-   "Wie Windows" folgt der Systemeinstellung, "Hell"/"Dunkel" erzwingen es. */
+/* Light theme. theme.js chooses via data-theme on <html>:
+   "Match Windows" follows the system setting, "Light"/"Dark" force it. */
 :root[data-theme="light"] {
   --bg: #f3f3f3;
   --card: #fbfbfb;
@@ -54,7 +54,7 @@
   --amber: #c98f0a;
   --red: #cf3b3b;
   --gray: #8b919c;
-  /* Auf Weiß etwas kräftiger, damit Gelb und Orange lesbar bleiben. */
+  /* Slightly stronger on white so yellow and orange remain readable. */
   --brand-claude: #c96442;
   --brand-antigravity-solid: #6f6ad8;
   --brand-huggingface: #e0a800;
@@ -70,7 +70,7 @@
   color-scheme: light;
 }
 
-/* --- Einstellungen ---------------------------------------------------- */
+/* --- Settings --------------------------------------------------------- */
 .section-title {
   margin: 6px 0 -2px;
   font-size: 11px;
@@ -82,11 +82,11 @@
 }
 .section-title:first-child { margin-top: 0; }
 
-/* Drei Schalter nebeneinander (Wie Windows / Hell / Dunkel).
-   `.card.segmented` statt `.segmented`: zwei Klassen sind spezifischer als die
-   spätere `.card`-Regel, sonst würde deren Innenabstand gewinnen. */
+/* Three options side by side (Match Windows / Light / Dark).
+   `.card.segmented` instead of `.segmented`: two classes are more specific than
+   the later `.card` rule, otherwise its padding would win. */
 .card.segmented { display: flex; gap: 4px; padding: 4px; }
-/* Einstellungskarten ohne farbigen Randstreifen. */
+/* Settings cards without a colored side stripe. */
 .card.segmented::before, .card.order-hint::before { display: none; }
 .segmented label {
   position: relative;
@@ -99,8 +99,8 @@
   color: var(--muted);
 }
 .segmented input { position: absolute; opacity: 0; pointer-events: none; }
-/* Gewählte Option: leicht in Akzentfarbe hinterlegt, mit Akzent-Strich unten
-   (wie die Auswahlleisten in Windows 11). */
+/* Selected option: subtle accent tint with an accent underline
+   (like segmented controls in Windows 11). */
 .segmented label:has(input:checked) {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   box-shadow: inset 0 -2px 0 var(--accent);
@@ -124,12 +124,12 @@
 }
 .small-button:hover { border-color: var(--muted); }
 
-/* --- Drag & Drop der Karten ------------------------------------------ */
-/* Gegriffen wird am Kartenkopf, und nur wenn es mindestens zwei Karten gibt. */
+/* --- Card drag & drop ------------------------------------------------- */
+/* Grabbed by the card header, and only when there are at least two cards. */
 #cards.sortable > .card .card-head { cursor: grab; }
 #cards > .card.dragging { opacity: 0.45; }
 
-/* Pfeile hoch/runter in der Anbieterliste (Tastatur-Alternative zum Ziehen). */
+/* Up/down arrows in the provider list (keyboard alternative to dragging). */
 .move-buttons { display: flex; gap: 2px; flex-shrink: 0; }
 .move-buttons .move {
   width: 22px;
@@ -147,12 +147,12 @@
 .move-buttons .move:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
 .move-buttons .move:disabled { opacity: 0.3; cursor: default; }
 
-/* Das SVG mit den Symbol-Definitionen selbst ist unsichtbar. */
+/* The SVG holding the symbol definitions itself is invisible. */
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 
-/* Pro Karte eine Markenfarbe; die Klasse setzt main.js (brand-<provider-id>).
-   `.card.brand-…` (zwei Klassen) ist spezifischer als `.card` allein und gewinnt
-   deshalb, egal wo die Regeln in der Datei stehen. Standardfarbe: siehe `.card`. */
+/* One brand color per card; main.js sets the class (brand-<provider-id>).
+   `.card.brand-…` (two classes) is more specific than `.card` alone and therefore
+   wins regardless of rule order in the file. Default color: see `.card`. */
 .card.brand-claude { --brand: var(--brand-claude); --brand-solid: var(--brand-claude); }
 .card.brand-antigravity { --brand: var(--brand-antigravity); --brand-solid: var(--brand-antigravity-solid); }
 .card.brand-huggingface { --brand: var(--brand-huggingface); --brand-solid: var(--brand-huggingface); }
@@ -172,7 +172,7 @@ html, body {
   margin: 0;
   height: 100%;
   background: var(--bg);
-  /* Weicher Wechsel, wenn der Acrylic-Effekt ein- oder ausgeschaltet wird. */
+  /* Smooth transition when the Acrylic effect is turned on or off. */
   transition: background-color 0.2s ease;
   color: var(--text);
   font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -184,11 +184,11 @@ body {
   display: flex;
   flex-direction: column;
 }
-/* Rahmen und abgerundete Ecken zeichnet Windows 11 selbst (Fensterschatten). */
+/* Windows 11 draws the border and rounded corners itself (window shadow). */
 
-/* Durchscheinend wie die Windows-Flyouts: Hintergrund nur getönt (dahinter liegt
-   der Acrylic-Effekt), Karten als leicht aufgehellte Ebene. */
-/* Tönung nur einmal (am body); doppelt getönt wäre es fast deckend. */
+/* Translucent like Windows flyouts: tinted background only (the Acrylic effect
+   sits behind it), cards as a slightly lightened layer. */
+/* Apply tint only once (on body); tinting twice would make it nearly opaque. */
 :root.translucent { background: transparent; }
 :root.translucent body { background: var(--tint); }
 :root.translucent .move-buttons .move { border-color: var(--layer-border); }
@@ -227,7 +227,7 @@ p { margin: 0; }
 .icon-button:hover { border-color: var(--muted); }
 .icon-button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #refresh.spinning { color: var(--accent); }
-/* Tastaturfokus überall in der Akzentfarbe (wie in Windows). */
+/* Keyboard focus in the accent color everywhere (like in Windows). */
 button:focus-visible, input:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -236,7 +236,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 #refresh.spinning svg { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Beide Ansichten (Hauptansicht und Anmelde-Menü) füllen den Rest und scrollen. */
+/* Both views (main view and sign-in menu) fill the remaining height and scroll. */
 .view {
   flex: 1;
   overflow-y: auto;
@@ -247,7 +247,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .view[hidden] { display: none; }
 
-/* Statusliste im Anmelde-Menü */
+/* Status list in the sign-in menu */
 #provider-list { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .card.provider-row {
   display: flex;
@@ -256,8 +256,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   padding: 8px 10px 8px 13px;
 }
 .provider-row .name { font-weight: 600; }
-/* Status nimmt den Platz zwischen Name und Pfeilen; zu lang -> mit "…" gekürzt,
-   statt die Pfeile in eine neue Zeile zu schieben (voller Text im Tooltip). */
+/* Status fills the space between name and arrows; if too long -> truncated with "…"
+   instead of pushing the arrows onto a new line (full text in tooltip). */
 .provider-row .name { flex-shrink: 0; }
 .provider-row .state {
   flex: 1;
@@ -298,13 +298,13 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 12px 12px 12px 15px;
-  /* Für den abgerundeten Farbstreifen. Achtung: Damit dürfte die Karte im
-     Flex-Layout schrumpfen, deshalb flex-shrink: 0 (Karten nie quetschen, lieber scrollen). */
+  /* For the rounded color stripe. Note: this would allow the card to shrink in
+     flex layout, hence flex-shrink: 0 (never squish cards, scroll instead). */
   overflow: hidden;
   flex-shrink: 0;
 }
 #cards { flex-shrink: 0; }
-/* Farbiger Streifen am linken Kartenrand (bei Antigravity als Verlauf). */
+/* Colored stripe along the left edge of the card (gradient for Antigravity). */
 .card::before {
   content: "";
   position: absolute;
@@ -331,7 +331,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   height: 22px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--brand-solid) 16%, transparent);
-  /* Farbe für Symbole mit `currentColor` (Claude, Magnific, ChatGPT). */
+  /* Color for icons using `currentColor` (Claude, Magnific, ChatGPT). */
   color: var(--brand-solid);
   font-size: 14px;
   line-height: 1;
@@ -348,7 +348,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 
 .group + .group { margin-top: 10px; }
 
-/* Aufklappbare Gruppe (z. B. Fremdmodelle in Antigravity) */
+/* Collapsible group (e.g. third-party models in Antigravity) */
 .group.collapsible > summary {
   display: flex;
   align-items: center;
@@ -357,7 +357,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   list-style: none;
 }
 .group.collapsible > summary::-webkit-details-marker { display: none; }
-/* Eigener Pfeil, dreht sich beim Aufklappen. */
+/* Custom arrow that rotates when expanded. */
 .group.collapsible > summary::before {
   content: "▸";
   color: var(--muted);
@@ -401,7 +401,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   background: repeating-linear-gradient(45deg, var(--track) 0 6px, transparent 6px 12px);
 }
 
-/* Normal in Markenfarbe, bei wenig Rest Warnfarbe (Schwellen in main.js). */
+/* Brand color normally, warning color when running low (thresholds in main.js). */
 .level-ok { background: var(--brand); }
 .level-amber { background: var(--amber); }
 .level-red { background: var(--red); }
@@ -451,7 +451,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .auth-row button { flex-shrink: 0; }
 .auth-row button:disabled { opacity: 0.6; cursor: default; }
-/* Status (auch lange Fehlermeldungen) in eigener Zeile unter den Buttons. */
+/* Status (including long error messages) on its own line below the buttons. */
 .auth-row .status { flex-basis: 100%; }
 .auth-row button {
   padding: 4px 10px;
@@ -463,7 +463,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   cursor: pointer;
 }
 .auth-row button:hover { border-color: var(--muted); }
-/* "Speichern" als Hauptaktion in der Akzentfarbe (wie Windows-Schaltflächen). */
+/* "Save" as the primary action in the accent color (like Windows buttons). */
 .auth-row button.save,
 :root.translucent .auth-row button.save {
   background: var(--accent);
@@ -474,10 +474,10 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 
 .empty { color: var(--muted); text-align: center; padding: 24px 0; }
 
-/* Anbieterzeilen mit Anmelde-Karte: anklickbar (öffnet die Karte). */
+/* Provider rows with a sign-in card: clickable (opens the card). */
 .card.provider-row.clickable { cursor: pointer; }
 .card.provider-row.clickable:hover { border-color: var(--accent); }
-/* Name in der Anbieterzeile als Button: sieht aus wie Text, ist aber per Tastatur bedienbar. */
+/* Provider name as a button: looks like text, but operable via keyboard. */
 .name-button {
   padding: 0;
   border: 0;
@@ -489,17 +489,17 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   text-align: left;
 }
 
-/* --- "Wie Taskleiste": ganzes Panel in der Farbe der Taskleiste ------------
-   theme.js setzt data-taskbar und --taskbar-bg. Alle Flächen werden daraus
-   gemischt: Karten etwas heller (dunkle Leiste) bzw. weißer (helle Leiste),
-   Linien und Balkenspur kontrastreicher. `color-mix` rechnet das im Browser. */
+/* --- "Match taskbar": whole panel in the taskbar's color ------------------
+   theme.js sets data-taskbar and --taskbar-bg. All surfaces are mixed from it:
+   cards slightly lighter (dark taskbar) or whiter (light taskbar), borders and
+   bar tracks with higher contrast. `color-mix` computes this in the browser. */
 :root[data-taskbar] {
   --bg: var(--taskbar-bg);
   --tint: color-mix(in srgb, var(--taskbar-bg) 80%, transparent);
 }
-/* Dunkle oder farbige Leiste: Karten etwas *dunkler* als die Leiste, damit die
-   Markenfarben (Balken, Symbole, Plan) auch auf einer kräftigen Akzentfarbe lesbar
-   bleiben; Ränder etwas heller als Abgrenzung. */
+/* Dark or colored taskbar: cards slightly *darker* than the taskbar so brand
+   colors (bars, icons, plan) stay readable even on a vivid accent color;
+   borders slightly lighter for separation. */
 :root[data-taskbar][data-theme="dark"] {
   --card: color-mix(in srgb, var(--taskbar-bg) 68%, #000000);
   --border: color-mix(in srgb, var(--taskbar-bg) 82%, #ffffff);
@@ -515,7 +515,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   --muted: color-mix(in srgb, #000000 62%, var(--taskbar-bg));
 }
 
-/* Schnellwege zur Anmeldung */
+/* Quick sign-in shortcuts */
 .quick-action,
 .login-button {
   padding: 4px 10px;
@@ -531,11 +531,11 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .quick-action:hover, .login-button:hover { background: color-mix(in srgb, var(--accent) 26%, transparent); }
 .login-control { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .banner .login-control { margin-top: 6px; }
-/* In der Anbieterliste: Login-Knopf/Hinweis in eigener Zeile unter Name und Status. */
+/* In the provider list: sign-in button/note on its own line below name and status. */
 .card.provider-row { flex-wrap: wrap; }
 .provider-row .login-control, .provider-row .login-note { order: 10; flex-basis: 100%; padding-left: 30px; }
 .login-note { font-size: 11px; }
 
-/* Ziehbereich (Titelzeile) und Stecknadel */
+/* Drag area (title bar) and pin button */
 #titlebar { cursor: default; }
 #pin-toggle[aria-pressed="true"] svg path { fill: currentColor; fill-opacity: 0.25; }

@@ -1,34 +1,34 @@
-//! z.ai GLM Coding Plan (Global und China/BigModel): 5-Stunden-Fenster,
-//! Wochenkontingent und monatliche MCP-Tool-Nutzung.
+//! z.ai GLM Coding Plan (Global and China/BigModel): 5-hour window,
+//! weekly quota, and monthly MCP tool usage.
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen Hersteller-Doku (Stand Dez. 2026):
+//! UNTESTED with a real account – built from the official vendor docs (as of Dec 2026):
 //! https://github.com/zai-org/ZCode/blob/main/docs/bigmodel-coding-plan-usage-quota.md
 //!
-//! Endpunkte (rein lesend, Auswahl über `[providers.zai] region` in `config.toml`):
-//! - Standard (alles außer `"china"`): `GET https://api.z.ai/api/monitor/usage/quota/limit`
+//! Endpoints (read-only, selected via `[providers.zai] region` in `config.toml`):
+//! - Default (anything other than `"china"`): `GET https://api.z.ai/api/monitor/usage/quota/limit`
 //! - `region = "china"`: `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`
 //!
-//! Authentifizierung & Header:
-//! - `Authorization: <key>` direkt OHNE `Bearer `-Präfix (mit `Bearer` schlägt die
-//!   Anmeldung fehl). Key-Format: `<id>.<secret>`.
+//! Authentication & headers:
+//! - `Authorization: <key>` directly WITHOUT a `Bearer ` prefix (authentication
+//!   fails with `Bearer`). Key format: `<id>.<secret>`.
 //! - `Accept: application/json`, `Accept-Language: en-US,en`.
-//! - Wichtig: Team-Pläne benötigen zusätzliche Organisations-/Projekt-Header und
-//!   werden nicht unterstützt.
+//! - Note: Team plans require additional organization/project headers and
+//!   are not supported.
 //!
-//! Antwort & Felder:
-//! - Umschlag `{ "code": 200, "msg": "...", "data": { "limits": [...], "level": "lite" }, "success": true }`.
-//!   Die API liefert auch bei fachlichen Fehlern HTTP 200; Fehler erkennt man an
-//!   `success == false` oder `code` außerhalb von `{0, 200}` (Servertext `msg` wird
-//!   nie angezeigt).
-//! - `data.limits`: Liste von Kontingent-Einträgen, zugeordnet über `(type, unit, number)`
-//!   (`unit`: `3` = Stunden, `5` = Monate, `6` = Wochen):
-//!   - `TOKENS_LIMIT`, `unit = 3`, `number = 5` → 5-Stunden-Fenster
-//!   - `TOKENS_LIMIT`, `unit = 6` → Wochenkontingent
-//!   - `TIME_LIMIT`, `unit = 5` → MCP-Tools (Monat), Detail `currentValue` / `usage`
-//! - `percentage` = verbrauchter Anteil in Prozent (0–100), `nextResetTime` = Unix-Zeit
-//!   in Millisekunden (optional), `data.level` = Planname (z. B. `"lite"`).
-//! - HTTP-Fehler: 401 = Key ungültig/abgelaufen, 403 = Zugriff verweigert,
-//!   429 = zu viele Anfragen.
+//! Response & fields:
+//! - Envelope `{ "code": 200, "msg": "...", "data": { "limits": [...], "level": "lite" }, "success": true }`.
+//!   The API also returns HTTP 200 on application-level errors; errors are detected via
+//!   `success == false` or `code` outside `{0, 200}` (server text `msg` is
+//!   never displayed).
+//! - `data.limits`: list of quota entries, matched by `(type, unit, number)`
+//!   (`unit`: `3` = hours, `5` = months, `6` = weeks):
+//!   - `TOKENS_LIMIT`, `unit = 3`, `number = 5` → 5-hour window
+//!   - `TOKENS_LIMIT`, `unit = 6` → weekly quota
+//!   - `TIME_LIMIT`, `unit = 5` → MCP tools (month), detail `currentValue` / `usage`
+//! - `percentage` = used share in percent (0–100), `nextResetTime` = Unix time
+//!   in milliseconds (optional), `data.level` = plan name (e.g. `"lite"`).
+//! - HTTP errors: 401 = key invalid/expired, 403 = access denied,
+//!   429 = too many requests.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -43,19 +43,19 @@ use crate::config::Config;
 use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
-/// Einheiten-Codes aus `data.limits[].unit` laut Hersteller-Doku.
+/// Unit codes from `data.limits[].unit` per vendor docs.
 const UNIT_HOURS: i64 = 3;
 const UNIT_MONTHS: i64 = 5;
 const UNIT_WEEKS: i64 = 6;
 
-/// Der im Anmelde-Menü eingetragene API-Key (Credential Manager).
+/// API key entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "zai-api-key",
     validate: validate_key,
 };
 
-/// Server-Region aus `[providers.zai] region`.
-/// `Copy` erlaubt das einfache Weitergeben als Wert ohne `.clone()`.
+/// Server region from `[providers.zai] region`.
+/// `Copy` allows passing it by value without `.clone()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Region {
     Global,
@@ -98,8 +98,8 @@ pub struct Zai {
 }
 
 impl Zai {
-    /// Liest `[providers.zai] region` aus der Konfiguration (`"china"` → BigModel,
-    /// alles andere → z.ai global).
+    /// Reads `[providers.zai] region` from config (`"china"` → BigModel,
+    /// anything else → z.ai global).
     pub fn from_config(config: &Config) -> Zai {
         let region = config
             .providers
@@ -132,7 +132,7 @@ impl Provider for Zai {
         let response = self
             .http
             .get(self.region.url())
-            // Wichtig: z.ai erwartet den rohen API-Key OHNE "Bearer "-Präfix.
+            // Important: z.ai expects the raw API key WITHOUT a "Bearer " prefix.
             .header("Authorization", &key)
             .header("Accept", "application/json")
             .header("Accept-Language", "en-US,en")
@@ -148,10 +148,10 @@ impl Provider for Zai {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut Hersteller-Doku)
+// Response format (per vendor docs)
 // ---------------------------------------------------------------------------
 
-/// `msg` lesen wir bewusst nicht ein: Servertexte zeigen wir nie an.
+/// Intentionally omit `msg`: server text is never displayed.
 #[derive(Deserialize)]
 struct QuotaResponse {
     #[serde(default)]
@@ -164,34 +164,34 @@ struct QuotaResponse {
 
 #[derive(Deserialize)]
 struct QuotaData {
-    /// `Option<Vec<_>>` statt `Vec<_>`, damit auch `"limits": null` sauber verarbeitet wird.
+    /// `Option<Vec<_>>` instead of `Vec<_>` so `"limits": null` is handled cleanly.
     #[serde(default)]
     limits: Option<Vec<LimitItem>>,
     #[serde(default)]
     level: Option<String>,
 }
 
-/// `rename_all = "camelCase"` übersetzt z. B. `nextResetTime` auf `next_reset_time`.
+/// `rename_all = "camelCase"` maps e.g. `nextResetTime` to `next_reset_time`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LimitItem {
-    /// `type` ist in Rust ein Schlüsselwort, deshalb umbenannt zu `kind`.
+    /// `type` is a reserved keyword in Rust, so rename it to `kind`.
     #[serde(rename = "type", default)]
     kind: Option<String>,
     #[serde(default)]
     unit: Option<i64>,
     #[serde(default)]
     number: Option<i64>,
-    /// Verbrauchter Anteil in Prozent (0–100).
+    /// Used share in percent (0–100).
     #[serde(default)]
     percentage: Option<f64>,
-    /// Unix-Zeitstempel in Millisekunden (optional).
+    /// Unix timestamp in milliseconds (optional).
     #[serde(default)]
     next_reset_time: Option<i64>,
-    /// Gesamt-Kontingent (bei `TIME_LIMIT`).
+    /// Total quota (for `TIME_LIMIT`).
     #[serde(default)]
     usage: Option<f64>,
-    /// Bisher genutzte Menge (bei `TIME_LIMIT`).
+    /// Amount used so far (for `TIME_LIMIT`).
     #[serde(default)]
     current_value: Option<f64>,
 }
@@ -211,7 +211,7 @@ impl LimitItem {
 
 impl QuotaResponse {
     fn into_usage(self, region: Region) -> Result<ProviderUsage> {
-        // Die API meldet fachliche Fehler trotz HTTP 200 im Umschlag.
+        // The API reports application-level errors in the envelope despite HTTP 200.
         let code_ok = matches!(self.code, Some(0 | 200));
         if self.success == Some(false) || !code_ok {
             bail!(tr!(
@@ -231,8 +231,8 @@ impl QuotaResponse {
         let mut weekly = None;
         let mut mcp = None;
 
-        // `if …` hinter einem Muster ist ein "Match Guard": Der Zweig gilt nur, wenn
-        // die Bedingung zusätzlich stimmt (hier: erster Eintrag dieser Art gewinnt).
+        // `if ...` after a pattern is a match guard: the arm only matches if
+        // the condition is also true (here: first entry of each kind wins).
         for item in data.limits.unwrap_or_default() {
             match (item.kind.as_deref(), item.unit, item.number) {
                 (Some("TOKENS_LIMIT"), Some(UNIT_HOURS), Some(5)) if five_hour.is_none() => {
@@ -251,8 +251,8 @@ impl QuotaResponse {
             }
         }
 
-        // Feste Reihenfolge (5h, Woche, MCP), unabhängig von der Server-Sortierung.
-        // `flatten()` wirft alle `None`-Einträge aus dem Array heraus.
+        // Fixed order (5h, week, MCP), regardless of server ordering.
+        // `flatten()` drops all `None` entries from the array.
         let windows: Vec<UsageWindow> = [five_hour, weekly, mcp].into_iter().flatten().collect();
         if windows.is_empty() {
             bail!(tr!(
@@ -261,7 +261,7 @@ impl QuotaResponse {
             ));
         }
 
-        // `plan_name` übernimmt nur harmlose, kurze Namen (kein beliebiger Servertext).
+        // `plan_name` only accepts safe, short names (no arbitrary server text).
         let plan = data.level.as_deref().and_then(plan_name);
 
         Ok(ProviderUsage {
@@ -283,7 +283,7 @@ fn mcp_detail(current_value: Option<f64>, usage: Option<f64>) -> Option<String> 
     ))
 }
 
-/// z.ai-/BigModel-Keys haben kein festes Präfix, sondern das Format `<id>.<secret>`.
+/// z.ai / BigModel keys have no fixed prefix, using the format `<id>.<secret>`.
 fn validate_key(key: &str) -> Result<&str> {
     let key = validate_api_key(key, &[])?;
     match key.split_once('.') {
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn docs_example_without_weekly() {
-        // Dokumentiertes Beispiel (5h + MCP, kein Wochenfenster, Plan "lite").
+        // Documented example (5h + MCP, no weekly window, plan "lite").
         let json = r#"{
             "code": 200,
             "msg": "Operation successful",
@@ -360,14 +360,14 @@ mod tests {
         );
         assert_eq!(mcp.detail.as_deref(), Some("0 von 100 genutzt"));
 
-        // China-Region setzt die passende Quellenangabe.
+        // China region sets the matching source label.
         let china = parse(json, Region::China).unwrap();
         assert_eq!(china.source.as_deref(), Some("BigModel API"));
     }
 
     #[test]
     fn bucket_order_and_unknown_buckets_ignored() {
-        // Reihenfolge in der Antwort absichtlich vertauscht + unbekannte Buckets dazwischen.
+        // Order in response intentionally swapped + unknown buckets mixed in.
         let json = r#"{
             "code": 0,
             "data": {
@@ -400,8 +400,8 @@ mod tests {
 
     #[test]
     fn missing_next_reset_time_and_optional_fields() {
-        // Kein nextResetTime -> Fenster bleibt erhalten, resets_at ist None.
-        // Fehlende percentage -> remaining_fraction ist None (unbekannt), nicht 0.
+        // No nextResetTime -> window is kept, resets_at is None.
+        // Missing percentage -> remaining_fraction is None (unknown), not 0.
         let json = r#"{
             "code": 200,
             "data": {
@@ -434,7 +434,7 @@ mod tests {
     fn error_envelopes_and_missing_data() {
         let expected = "z.ai meldet einen Fehler – Key und aktiven Coding Plan prüfen";
 
-        // success == false trotz code 200; Servertext in `msg` darf nie erscheinen.
+        // success == false despite code 200; server text in `msg` must never appear.
         let err_false = parse(
             r#"{"code": 200, "msg": "GEHEIMER_SERVERTEXT", "data": {"limits": []}, "success": false}"#,
             Region::Global,
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(err_false, expected);
         assert!(!err_false.contains("GEHEIMER_SERVERTEXT"));
 
-        // Fehlercode 1001 trotz success == true.
+        // Error code 1001 despite success == true.
         let err_code = parse(
             r#"{"code": 1001, "msg": "Token expired", "success": true}"#,
             Region::Global,
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(err_code, expected);
         assert!(!err_code.contains("Token expired"));
 
-        // Fehlendes oder null `data` sowie leere `limits` sind Fehler.
+        // Missing or null `data` as well as empty `limits` are errors.
         assert!(parse(r#"{"code": 200, "success": true}"#, Region::Global).is_err());
         assert!(
             parse(
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn key_validation() {
-        // Erfundene Werte, keine echten Keys.
+        // Fake values, not real keys.
         assert_eq!(
             validate_key(" 1234567890abcdef.AbCdEf123456 ").unwrap(),
             "1234567890abcdef.AbCdEf123456"
@@ -520,11 +520,11 @@ mod tests {
             validate_key("abcd1234.efgh5678").unwrap(),
             "abcd1234.efgh5678"
         );
-        // Ohne Punkt oder leerer Teil vor/nach dem Punkt -> abgelehnt.
+        // Missing dot or empty part before/after the dot -> rejected.
         assert!(validate_key("1234567890abcdef").is_err());
         assert!(validate_key(".1234567890abcdef").is_err());
         assert!(validate_key("1234567890abcdef.").is_err());
-        // Zu kurz, Leerzeichen oder fremdes Anbieter-Präfix -> abgelehnt.
+        // Too short, whitespace, or foreign provider prefix -> rejected.
         assert!(validate_key("ab.cd").is_err());
         assert!(validate_key("123456.abc def").is_err());
         assert!(validate_key("hf_12345678.abcdef12").is_err());

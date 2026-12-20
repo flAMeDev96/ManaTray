@@ -2,9 +2,9 @@
 /gen/schemas/
 /icons/drafts/
 
-# Persönliche Arbeitsanweisungen, nicht veröffentlichen
+# Personal working instructions, do not publish
 /CLAUDE.md
 
-# Lokale Entwurfs-/Vorschaudateien (Symbolauswahl), nicht veröffentlichen
+# Local draft/preview files (icon selection), do not publish
 /tools/icon-preview-*.html
 /tools/icon-sheet.ps1

@@ -1,7 +1,7 @@
-// Panel-Logik. `window.__TAURI__` stellt Tauri bereit (withGlobalTauri in tauri.conf.json).
+// Panel logic. Tauri provides `window.__TAURI__` (withGlobalTauri in tauri.conf.json).
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-// Texte in der aktuellen Sprache (siehe i18n.js).
+// Strings in the current language (see i18n.js).
 const { t } = window.manaI18n;
 
 const cardsEl = document.getElementById("cards");
@@ -10,10 +10,10 @@ const intervalEl = document.getElementById("interval");
 const configErrorEl = document.getElementById("config-error");
 const template = document.getElementById("card-template");
 
-// Anbieter mit einem Key/Token, das man im Panel einträgt (Credential Manager).
-// Die Hinweistexte stehen in i18n.js; `placeholder` fehlt = "API-Key".
-// `action`: "login" = offizielles Login-Programm starten, "page" = Key-Seite öffnen
-// (mit `actionLabel` als Beschriftung, Standard "Key-Seite öffnen").
+// Providers with a key/token entered in the panel (Credential Manager).
+// Hint strings live in i18n.js; omitted `placeholder` = "API key".
+// `action`: "login" = launch official login CLI, "page" = open key page
+// (with `actionLabel` as button text, defaulting to "Open key page").
 const AUTH_PROVIDERS = [
   { kind: "claude", title: "Claude", hints: ["auth.claude.recommended", "auth.claude.alternative"], placeholder: "sk-ant-…", action: "login", actionLabel: "login.claude" },
   { kind: "huggingface", title: "Hugging Face (ZeroGPU)", hints: ["auth.hf"], placeholder: "hf_…", action: "page", actionLabel: "keypage.token" },
@@ -27,8 +27,8 @@ const AUTH_PROVIDERS = [
   { kind: "deepl", title: "DeepL API", hints: ["auth.deepl"], action: "page" },
 ];
 
-/** Eine aufklappbare Anmelde-Karte. Texte bekommen nur i18n-Schlüssel;
- *  `manaI18n.apply()` setzt sie danach in der aktuellen Sprache ein. */
+/** A collapsible sign-in card. Text nodes only get i18n keys;
+ *  `manaI18n.apply()` populates them in the current language afterwards. */
 function buildAuthCard({ kind, title, hints, placeholder, action, actionLabel }) {
   const card = document.createElement("details");
   card.className = `card auth brand-${kind}`;
@@ -40,12 +40,12 @@ function buildAuthCard({ kind, title, hints, placeholder, action, actionLabel })
     p.dataset.i18nHtml = key;
     card.append(p);
   }
-  // Schnellweg: Login-Programm starten bzw. Key-Seite im Browser öffnen.
+  // Shortcut: launch the login CLI or open the key page in the browser.
   if (action) {
     const quick = el("button", "quick-action");
     quick.type = "button";
     quick.dataset.i18n = actionLabel ?? "keypage.open";
-    if (action === "login") quick.dataset.loginFor = kind; // render() sperrt ihn, solange der Login läuft
+    if (action === "login") quick.dataset.loginFor = kind; // render() disables it while login is running
     quick.addEventListener("click", () =>
       action === "login" ? startLogin(kind) : openKeyPage(kind, card.querySelector(".status")),
     );
@@ -55,7 +55,7 @@ function buildAuthCard({ kind, title, hints, placeholder, action, actionLabel })
   input.type = "password";
   input.autocomplete = "off";
   input.spellcheck = false;
-  // Beschriftung für Screenreader (der Platzhalter allein zählt nicht).
+  // Label for screen readers (placeholder alone does not count).
   input.setAttribute("aria-label", title);
   if (placeholder) input.placeholder = placeholder;
   else input.dataset.i18nPlaceholder = "auth.apiKey";
@@ -71,30 +71,33 @@ function buildAuthCard({ kind, title, hints, placeholder, action, actionLabel })
   return card;
 }
 
-// Login-Zustand pro Karte, nur im Panel: "starting" (Befehl unterwegs), "failed"
-// oder ein Fehlertext. Ob ein Login *läuft*, meldet Rust im Snapshot (`login_running`),
-// damit nichts hängen bleibt, falls ein Ereignis verloren geht.
+// Per-card login state, panel-local only: "starting" (command in flight), "failed",
+// or an error message. Whether a login is *running* comes from Rust in the snapshot
+// (`login_running`), so nothing gets stuck if an event is missed.
 const loginStates = new Map();
+/** When a sign-in last failed per card (ms), see `applySnapshotSettings`. */
+const loginFailedAt = new Map();
 
 const isLoginRunning = (cardId) =>
   loginStates.get(cardId) === "starting" ||
   Boolean(snapshot?.providers.find((p) => p.id === cardId)?.login_running);
 
-/** Startet das offizielle Login-Programm für eine Karte (Konsole + Browser). */
+/** Launches the official login CLI for a card (console + browser). */
 async function startLogin(cardId) {
-  if (isLoginRunning(cardId)) return; // Doppelklick: nichts zweimal starten
+  if (isLoginRunning(cardId)) return; // double-click: do not start twice
   loginStates.set(cardId, "starting");
   render();
   try {
     await invoke("start_login", { cardId });
-    loginStates.delete(cardId); // ab jetzt zeigt der Snapshot "läuft"
+    loginStates.delete(cardId); // from now on the snapshot reports "running"
   } catch (err) {
     loginStates.set(cardId, String(err));
+    loginFailedAt.set(cardId, Date.now());
   }
   render();
 }
 
-/** Öffnet die Key-Seite des Anbieters; Fehler erscheinen in `statusEl`. */
+/** Opens the provider's key page; errors appear in `statusEl`. */
 async function openKeyPage(kind, statusEl) {
   try {
     await invoke("open_key_page", { kind });
@@ -103,7 +106,7 @@ async function openKeyPage(kind, statusEl) {
   }
 }
 
-/** Knopf "Anmelden"/"Neu anmelden" bzw. Hinweis "läuft …" für eine Karte. */
+/** "Sign in"/"Sign in again" button or "Signing in …" note for a card. */
 function loginControl(p, again) {
   if (isLoginRunning(p.id)) return el("span", "login-note muted", t("login.running"));
   const state = loginStates.get(p.id);
@@ -111,7 +114,7 @@ function loginControl(p, again) {
   const button = el("button", "login-button", t(again ? "login.again" : "login.start"));
   button.type = "button";
   button.addEventListener("click", (e) => {
-    e.stopPropagation(); // nicht zusätzlich die Zeile/Karte anklicken
+    e.stopPropagation(); // do not also trigger the row/card click
     startLogin(p.id);
   });
   box.append(button);
@@ -122,14 +125,17 @@ function loginControl(p, again) {
 listen("login-finished", (event) => {
   const { card_id: cardId, ok } = event.payload;
   if (ok) loginStates.delete(cardId);
-  else loginStates.set(cardId, "failed");
+  else {
+    loginStates.set(cardId, "failed");
+    loginFailedAt.set(cardId, Date.now());
+  }
   render();
 });
 
 document.getElementById("auth-cards").append(...AUTH_PROVIDERS.map(buildAuthCard));
 window.manaI18n.apply();
 
-// Alle Anmelde-Karten (eine pro Provider mit Geheimnis).
+// All sign-in cards (one per provider with a secret).
 const authCards = [...document.querySelectorAll(".auth[data-provider]")];
 
 const mainView = document.getElementById("scroll");
@@ -139,13 +145,13 @@ const viewTitle = document.getElementById("view-title");
 const providerList = document.getElementById("provider-list");
 
 let snapshot = null;
-// Pro Anbieter die Funktion, die "gespeichert / nichts gespeichert" abfragt,
-// und für welche Anbieter das schon geschehen ist.
+// Per provider: the function that queries "saved / not saved",
+// and which providers have already been checked.
 const statusUpdaters = new Map();
 const statusChecked = new Set();
 
 // ---------------------------------------------------------------------------
-// Ansichten: Hauptpanel <-> Anmelde-Menü
+// Views: main panel <-> sign-in menu
 // ---------------------------------------------------------------------------
 
 function showSettings(show) {
@@ -160,15 +166,15 @@ function showSettings(show) {
 settingsToggle.addEventListener("click", () => showSettings(settingsView.hidden));
 
 // ---------------------------------------------------------------------------
-// Stecknadel: Widget (angeheftet, frei platziert) oder Flyout am Tray.
-// Verschieben an der Titelzeile heftet automatisch an (Rust meldet "panel-pinned").
+// Pin: widget (pinned, freely positioned) or flyout at the tray.
+// Dragging the title bar pins automatically (Rust emits "panel-pinned").
 // ---------------------------------------------------------------------------
 
 const pinToggle = document.getElementById("pin-toggle");
 let pinned = false;
-let pinKnown = false; // schon eine Meldung von Rust da? Dann zählt die Startabfrage nicht mehr.
+let pinKnown = false; // already received a message from Rust? Then ignore the startup query.
 
-/** Stecknadel-Knopf beschriften (auch nach einem Sprachwechsel). */
+/** Update the pin button label (also after a language switch). */
 function updatePinLabel() {
   const text = t(pinned ? "pin.on" : "pin.off");
   pinToggle.setAttribute("aria-pressed", String(pinned));
@@ -188,21 +194,21 @@ invoke("get_pinned").then((value) => {
   if (!pinKnown) showPinned(value);
 });
 
-// Ziehen an der Titelzeile (nicht an den Knöpfen): Rust startet das Verschieben.
-// Danach bleibt das Panel als Widget an der neuen Stelle.
+// Dragging the title bar (not the buttons): Rust starts moving the window.
+// Afterwards the panel stays in the new spot as a widget.
 document.getElementById("titlebar").addEventListener("mousedown", (e) => {
   if (e.button !== 0 || e.target.closest("button")) return;
-  e.preventDefault(); // keinen Text markieren
+  e.preventDefault(); // do not select text
   invoke("start_drag");
 });
 
-// Im Hauptpanel: alles außer "sicher nicht eingerichtet" (configured === false).
-// Vor der ersten Abfrage (null) zeigen wir die Karte mit "Wird geladen …".
+// In the main panel: everything except "definitely not configured" (configured === false).
+// Before the first poll (null), we show the card with "Loading …".
 function isShownInMain(p) {
   return p.configured !== false;
 }
 
-// Statuszeile im Anmelde-Menü.
+// Status line in the sign-in menu.
 function providerState(p) {
   if (p.configured === null) return ["pending", t("state.pending")];
   if (p.configured === false) return ["missing", t("state.missing")];
@@ -219,14 +225,14 @@ function renderProviderList() {
       icon.setAttribute("aria-hidden", "true");
       renderIcon(icon, p);
       const [cls, text] = providerState(p);
-      // Tastatur-Alternative zum Ziehen: Pfeile hoch/runter.
+      // Keyboard alternative to dragging: up/down arrows.
       const moves = el("span", "move-buttons");
       moves.append(
         moveButton(p, -1, index === 0),
         moveButton(p, +1, index === sorted.length - 1),
       );
       const stateEl = el("span", `state state-${cls}`, text);
-      stateEl.title = text; // voller Text, falls gekürzt
+      stateEl.title = text; // full text in case it gets truncated
       row.append(icon, el("span", "name", p.display_name), stateEl);
       if (p.login && (cls === "missing" || cls === "error" || isLoginRunning(p.id) || loginStates.has(p.id))) {
         row.append(loginControl(p, cls === "error"));
@@ -238,26 +244,26 @@ function renderProviderList() {
   );
 }
 
-/** Klick (oder Enter) auf eine Anbieterzeile klappt die passende Anmelde-Karte
- *  auf und scrollt dorthin. Die Karten sind sonst zu, damit die Liste bei vielen
- *  Anbietern übersichtlich bleibt. */
+/** Clicking (or pressing Enter on) a provider row expands the matching sign-in
+ *  card and scrolls to it. Cards are collapsed by default so the list stays
+ *  compact when many providers are enabled. */
 function makeRowOpenAuthCard(row, kind) {
   const card = authCards.find((c) => c.dataset.provider === kind);
-  if (!card) return; // z. B. Antigravity/ChatGPT: Anmeldung über die jeweilige CLI
+  if (!card) return; // e.g. Antigravity/ChatGPT: sign-in via their respective CLI
   row.classList.add("clickable");
   const open = () => {
     card.open = true;
     card.scrollIntoView({ behavior: "smooth", block: "start" });
     card.querySelector("input")?.focus({ preventScroll: true });
   };
-  // Für die Tastatur: Der Name wird ein echter Button (Enter und Leertaste
-  // funktionieren dann von selbst, Screenreader erkennen ihn als Schaltfläche).
+  // For keyboard users: turn the name into a real button (Enter and Space then
+  // work automatically, and screen readers announce it as a button).
   const nameEl = row.querySelector(".name");
   const button = el("button", "name name-button", nameEl.textContent);
   button.type = "button";
   nameEl.replaceWith(button);
-  // Mit der Maus reicht ein Klick irgendwo auf die Zeile – außer auf die Pfeile
-  // (auch nicht auf einen gesperrten Pfeil oder die Lücke dazwischen).
+  // With a mouse, clicking anywhere on the row works - except on the arrows
+  // (including disabled arrows or the gap between them).
   row.addEventListener("click", (e) => {
     if (!e.target.closest(".move-buttons, .login-control, .login-note")) open();
   });
@@ -275,24 +281,24 @@ function moveButton(p, delta, disabled) {
   return button;
 }
 
-/** Verschiebt einen Anbieter um eine Position (Tastatur-Weg zur Reihenfolge). */
+/** Moves a provider by one position (keyboard way to reorder). */
 function moveProvider(id, delta) {
   const ids = sortByOrder(snapshot.providers).map((p) => p.id);
   const i = ids.indexOf(id);
   const j = i + delta;
   if (i < 0 || j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]]; // tauschen
+  [ids[i], ids[j]] = [ids[j], ids[i]]; // swap
   saveOrder(ids);
   render();
-  // Nach dem Neuzeichnen gibt es neue Knöpfe: den Fokus auf den passenden setzen
-  // (oder auf den anderen Pfeil, falls der Anbieter jetzt ganz oben/unten steht).
+  // Re-rendering creates new buttons: restore focus to the matching one
+  // (or to the other arrow if the provider is now at the very top/bottom).
   const same = providerList.querySelector(`[data-move="${id}:${delta}"]`);
   const other = providerList.querySelector(`[data-move="${id}:${-delta}"]`);
   (same && !same.disabled ? same : other)?.focus();
 }
 
 // ---------------------------------------------------------------------------
-// Darstellung: Wie Windows / Hell / Dunkel (Logik in theme.js)
+// Appearance: Match Windows / Light / Dark (logic in theme.js)
 // ---------------------------------------------------------------------------
 
 for (const radio of document.querySelectorAll('input[name="theme"]')) {
@@ -301,8 +307,8 @@ for (const radio of document.querySelectorAll('input[name="theme"]')) {
 }
 
 // ---------------------------------------------------------------------------
-// Sprache: Wie Windows / Deutsch / English. Rust wendet sie an und speichert sie
-// in der Konfiguration; der nächste Snapshot bringt die neue Sprache mit.
+// Language: System default / Deutsch / English. Rust applies it and saves it
+// in the configuration; the next snapshot carries the new language.
 // ---------------------------------------------------------------------------
 
 const languageRadios = [...document.querySelectorAll('input[name="language"]')];
@@ -314,7 +320,7 @@ for (const radio of languageRadios) {
     try {
       await invoke("set_language", { setting: radio.value });
     } catch (err) {
-      // z. B. Konfiguration kaputt: Sprache gilt dann nur bis zum Neustart.
+      // e.g. broken config: language then only applies until restart.
       languageError.textContent = String(err);
       languageError.hidden = false;
     }
@@ -322,13 +328,13 @@ for (const radio of languageRadios) {
 }
 
 // ---------------------------------------------------------------------------
-// Reihenfolge der Karten, gespeichert im localStorage
+// Card order, stored in localStorage
 // ---------------------------------------------------------------------------
 
 const ORDER_KEY = "manatray.order";
 
-// Reihenfolge im Arbeitsspeicher; localStorage ist nur die Ablage. Fehlt der
-// Speicher oder ist der Inhalt kaputt, gilt einfach die Standardreihenfolge.
+// Order in memory; localStorage is only for persistence. If storage is missing
+// or corrupted, the default order applies.
 let order = (() => {
   try {
     const stored = JSON.parse(localStorage.getItem(ORDER_KEY) ?? "[]");
@@ -338,7 +344,7 @@ let order = (() => {
   }
 })();
 
-/** Reihenfolge an Rust melden (für das Tray-Icon: oberste Karte). */
+/** Report card order to Rust (for the tray icon: topmost card). */
 function reportOrder() {
   invoke("set_order", { ids: order }).catch(() => {});
 }
@@ -350,12 +356,12 @@ function saveOrder(ids) {
   try {
     localStorage.setItem(ORDER_KEY, JSON.stringify(ids));
   } catch {
-    // Nicht speicherbar: gilt dann nur bis zum Neustart.
+    // Cannot be saved: only applies until restart.
   }
 }
 
-/** Sortiert nach gespeicherter Reihenfolge; unbekannte (neue) Anbieter hinten,
- *  in ihrer Standardreihenfolge. Die Originalliste bleibt unverändert. */
+/** Sorts by saved order; unknown (new) providers go to the end in their
+ *  default order. Leaves the original list unchanged. */
 function sortByOrder(providers) {
   const rank = (p) => {
     const i = order.indexOf(p.id);
@@ -364,10 +370,9 @@ function sortByOrder(providers) {
   return [...providers].sort((a, b) => rank(a) - rank(b));
 }
 
-/** Neue Reihenfolge der *sichtbaren* Karten übernehmen. Ausgeblendete Anbieter
- *  (z. B. gerade abgemeldet) behalten ihren Platz: Nur die Plätze der sichtbaren
- *  werden neu besetzt. Beispiel: [A, B, C], B ausgeblendet, C vor A gezogen
- *  -> [C, B, A] (B bleibt in der Mitte). */
+/** Apply the new order of *visible* cards. Hidden providers (e.g. currently
+ *  signed out) keep their slots: only the slots of visible ones are reassigned.
+ *  Example: [A, B, C], B hidden, C dragged before A -> [C, B, A] (B stays in the middle). */
 function saveVisibleOrder(visible) {
   const all = sortByOrder(snapshot.providers).map((p) => p.id);
   const slots = all.flatMap((id, index) => (visible.includes(id) ? [index] : []));
@@ -381,24 +386,24 @@ document.getElementById("order-reset").addEventListener("click", () => {
   try {
     localStorage.removeItem(ORDER_KEY);
   } catch {
-    // egal: im Arbeitsspeicher ist sie zurückgesetzt
+    // no matter: already reset in memory
   }
   render();
 });
 
 // ---------------------------------------------------------------------------
-// Drag & Drop in der Hauptansicht
+// Drag & drop in the main view
 // ---------------------------------------------------------------------------
 
-// Laufender Zug: die gezogene Karte, die Reihenfolge beim Start und ob wirklich
-// abgelegt wurde. Solange `drag` gesetzt ist, baut `render()` nichts neu.
+// Active drag: the dragged card, the order at drag start, and whether it was
+// actually dropped. While `drag` is set, `render()` does not rebuild anything.
 let drag = null;
 
 const visibleIds = () =>
   [...cardsEl.querySelectorAll(":scope > .card[data-id]")].map((c) => c.dataset.id);
 
-// Ziehbar ist eine Karte nur am Kopf (Symbol und Name). So bleiben Klicks auf
-// Aufklappbereiche wie "Claude & GPT" normale Klicks, auch wenn die Hand zuckt.
+// A card is only draggable by its header (icon and name). That way clicks on
+// collapsible sections like "Claude & GPT" stay normal clicks even if the hand twitches.
 cardsEl.addEventListener("pointerdown", (e) => {
   const card = e.target.closest?.(".card[data-id]");
   if (card) card.draggable = cardsEl.classList.contains("sortable") && !!e.target.closest(".card-head");
@@ -416,28 +421,28 @@ cardsEl.addEventListener("dragstart", (e) => {
   e.dataTransfer.setData("text/plain", card.dataset.id);
 });
 
-// Am Rand der scrollbaren Ansicht mitscrollen, damit man weit entfernte Plätze erreicht.
+// Auto-scroll near the edges of the scrollable view to reach faraway slots.
 function autoScroll(y) {
   const box = mainView.getBoundingClientRect();
   if (y < box.top + 40) mainView.scrollTop -= 12;
   else if (y > box.bottom - 40) mainView.scrollTop += 12;
 }
 
-// Hängt an der ganzen Ansicht (nicht nur an #cards), damit auch die Abstände
-// zwischen den Karten und der Rand unten als Ziel funktionieren.
+// Attached to the whole view (not just #cards) so gaps between cards and the
+// space at the bottom also act as valid drop targets.
 mainView.addEventListener("dragover", (e) => {
   if (!drag) return;
-  e.preventDefault(); // erlaubt das Ablegen
+  e.preventDefault(); // allow dropping
   e.dataTransfer.dropEffect = "move";
   autoScroll(e.clientY);
-  // Einfügen vor der ersten Karte, deren Mitte unter dem Mauszeiger liegt.
+  // Insert before the first card whose midpoint lies below the cursor.
   const others = [...cardsEl.querySelectorAll(":scope > .card[data-id]")].filter((c) => c !== drag.card);
   const next =
     others.find((c) => {
       const box = c.getBoundingClientRect();
       return e.clientY < box.top + box.height / 2;
     }) ?? null;
-  // Nur verschieben, wenn sich etwas ändert. `insertBefore(x, null)` hängt ans Ende.
+  // Only move when something changes. `insertBefore(x, null)` appends to the end.
   if (drag.card.nextElementSibling !== next) cardsEl.insertBefore(drag.card, next);
 });
 
@@ -447,9 +452,9 @@ mainView.addEventListener("drop", (e) => {
   drag.dropped = true;
 });
 
-/** Zug beenden. Gespeichert wird nur bei echtem Ablegen mit geänderter Reihenfolge;
- *  sonst (Esc, außerhalb losgelassen, Panel versteckt) stellt `render()` den
- *  vorherigen Stand wieder her. Darf mehrfach aufgerufen werden. */
+/** End the drag. Only saves on an actual drop with a changed order; otherwise
+ *  (Esc, released outside, panel hidden) `render()` restores the previous state.
+ *  Safe to call multiple times. */
 function finishDrag() {
   if (!drag) return;
   const { card, startOrder, dropped } = drag;
@@ -461,32 +466,32 @@ function finishDrag() {
 }
 
 document.addEventListener("dragend", finishDrag);
-// Verliert das Panel den Fokus, versteckt es sich – dann kommt evtl. kein
-// `dragend` mehr. Ohne diese Absicherung bliebe `render()` dauerhaft blockiert.
+// When the panel loses focus it hides - then `dragend` may never fire.
+// Without this safeguard `render()` would stay blocked permanently.
 window.addEventListener("blur", finishDrag);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) finishDrag();
 });
 
-// Von außen hereingezogene Dateien/Links abweisen: Sonst würde WebView2 sie
-// öffnen und ManaTray verlassen (Tauris eigene Datei-Annahme ist für das
-// Drag & Drop der Karten abgeschaltet, siehe tauri.conf.json).
+// Reject external files/links dragged in: otherwise WebView2 would navigate to
+// them and leave ManaTray (Tauri's own file drop handler is disabled for card
+// drag & drop, see tauri.conf.json).
 window.addEventListener("dragover", (e) => {
   if (drag) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = "none";
 });
 window.addEventListener("drop", (e) => e.preventDefault());
-// Balken in Markenfarbe, erst bei wenig Rest Warnfarbe.
-// Gleiche Schwellen wie das Tray-Icon (src/tray.rs, `color_for`).
+// Bar in brand color, warning color only when little remains.
+// Same thresholds as the tray icon (src/tray.rs, `color_for`).
 function level(fraction) {
   if (fraction >= 0.2) return "ok";
   if (fraction >= 0.1) return "amber";
   return "red";
 }
 
-// Symbol je Anbieter: SVG aus dem <svg class="sprite"> in index.html,
-// bei Hugging Face das Emoji, sonst der erste Buchstabe.
+// Icon per provider: SVG from <svg class="sprite"> in index.html,
+// emoji for Hugging Face, otherwise the first letter.
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_ICONS = new Set([
   "claude", "antigravity", "magnific", "chatgpt",
@@ -495,7 +500,7 @@ const SVG_ICONS = new Set([
 const TEXT_ICONS = { huggingface: "🤗" };
 
 function renderIcon(target, provider) {
-  // Nach Art, nicht nach ID: Alle ChatGPT-Karten bekommen dasselbe Symbol.
+  // By kind, not by ID: all ChatGPT cards share the same icon.
   if (SVG_ICONS.has(provider.kind)) {
     const svg = document.createElementNS(SVG_NS, "svg");
     const use = document.createElementNS(SVG_NS, "use");
@@ -507,7 +512,7 @@ function renderIcon(target, provider) {
   }
 }
 
-// Gleiche Logik wie `format_reset` in src/model.rs.
+// Same logic as `format_reset` in src/model.rs.
 function resetText(iso) {
   const seconds = Math.floor((new Date(iso) - Date.now()) / 1000);
   if (seconds <= 0) return t("reset.due");
@@ -521,7 +526,7 @@ function resetText(iso) {
   return t("reset.lessThanMinute");
 }
 
-// Zeitformate passend zur Sprache; werden beim Sprachwechsel neu angelegt.
+// Time formats matching the current language; recreated on language switch.
 let timeFmt, dateTimeFmt;
 function makeFormats() {
   const locale = window.manaI18n.locale();
@@ -534,6 +539,8 @@ makeFormats();
 
 function formatReset(iso) {
   const at = new Date(iso);
+  // An invalid date would make `format` throw and stop rendering all cards.
+  if (Number.isNaN(at.getTime())) return "";
   const sameDay = at.toDateString() === new Date().toDateString();
   return `${resetText(iso)} (${sameDay ? timeFmt.format(at) : dateTimeFmt.format(at)})`;
 }
@@ -562,11 +569,11 @@ function renderWindow(w) {
     bar.append(fill);
   }
   box.append(row, bar);
-  // Zusatzinfo (z. B. "180 von 300 s übrig") und Reset in einer Zeile.
+  // Extra detail (e.g. "180 of 300 s left") and reset time on one line.
   const info = [w.detail, w.resets_at ? formatReset(w.resets_at) : null].filter(Boolean);
   if (info.length) {
     const reset = el("div", "reset", info.join(" · "));
-    // Für refreshCountdowns: Zeitpunkt und Zusatztext merken, um nur den Text neu zu setzen.
+    // For refreshCountdowns: store timestamp and detail text to update only the text.
     if (w.resets_at) {
       reset.dataset.resetsAt = w.resets_at;
       reset.dataset.detail = w.detail ?? "";
@@ -576,12 +583,12 @@ function renderWindow(w) {
   return box;
 }
 
-// Welche Aufklappbereiche offen sind (Schlüssel "provider:gruppe"). Die Karten
-// werden bei jedem Update neu gebaut; so bleibt ein geöffneter Bereich offen.
+// Which collapsible sections are open (key "provider:group"). Cards are rebuilt
+// on every update; this keeps an opened section open.
 const openGroups = new Set();
 
-// `index` statt Gruppenname als Schlüssel: Der Name ist übersetzt und ändert sich
-// beim Sprachwechsel, die Position der Gruppe nicht.
+// Use `index` instead of group name as the key: the name is translated and
+// changes on a language switch, while the group's position does not.
 function renderCollapsedGroup(providerId, index, name, windows) {
   const key = `${providerId}:${index}`;
   const details = el("details", "group collapsible");
@@ -591,7 +598,7 @@ function renderCollapsedGroup(providerId, index, name, windows) {
     else openGroups.delete(key);
   });
 
-  // Im Kopf der niedrigste bekannte Wert, damit man auch zugeklappt sieht, ob es eng wird.
+  // Show the lowest known value in the header so tight limits are visible even when collapsed.
   const summary = el("summary");
   summary.append(el("span", "group-name", name));
   const known = windows.map((w) => w.remaining_fraction).filter((f) => f !== null);
@@ -609,7 +616,7 @@ function renderCollapsedGroup(providerId, index, name, windows) {
 
 function renderCard(p) {
   const card = template.content.firstElementChild.cloneNode(true);
-  // Farbe/Symbol nach Art (alle ChatGPT-Karten grün), Reihenfolge nach eindeutiger ID.
+  // Color/icon by kind (all ChatGPT cards green), ordering by unique ID.
   card.classList.add(`brand-${p.kind}`);
   card.dataset.id = p.id;
   renderIcon(card.querySelector(".icon"), p);
@@ -625,7 +632,7 @@ function renderCard(p) {
     }
   }
 
-  // Fenster nach Gruppe zusammenfassen (Map behält die Reihenfolge bei).
+  // Group windows by group name (Map preserves insertion order).
   const groups = new Map();
   for (const w of p.usage?.windows ?? []) {
     const key = w.group ?? "";
@@ -633,10 +640,10 @@ function renderCard(p) {
     groups.get(key).push(w);
   }
   const groupsEl = card.querySelector(".groups");
-  // `entries()` liefert zusätzlich die Position (0, 1, …) jeder Gruppe.
+  // `entries()` also yields the position (0, 1, …) of each group.
   for (const [index, [name, windows]] of [...groups].entries()) {
-    // Gruppen, deren Fenster alle als "collapsed" markiert sind, kommen in einen
-    // Aufklappbereich (z. B. "Claude & GPT (über Antigravity)").
+    // Groups whose windows are all marked "collapsed" go into a collapsible
+    // section (e.g. "Claude & GPT (via Antigravity)").
     if (name && windows.every((w) => w.collapsed)) {
       groupsEl.append(renderCollapsedGroup(p.id, index, name, windows));
       continue;
@@ -658,13 +665,21 @@ function renderCard(p) {
   return card;
 }
 
-/** Sprache und Version aus dem Snapshot übernehmen (auch während eines Zugs). */
+/** Apply language and version from the snapshot (even during a drag). */
 function applySnapshotSettings() {
-  // Alte Login-Fehler verwerfen, sobald die Karte wieder Werte liefert.
+  // Discard stale login errors once the card reports values again - but only
+  // values fetched after the failure, so a cancelled sign-in on a card that
+  // still works keeps its note until the next successful refresh.
   for (const p of snapshot.providers) {
-    if (p.configured === true && !p.error && loginStates.get(p.id) !== "starting") loginStates.delete(p.id);
+    const state = loginStates.get(p.id);
+    if (p.configured !== true || p.error || state === undefined || state === "starting") continue;
+    const failedAt = loginFailedAt.get(p.id) ?? 0;
+    if (p.updated_at && Date.parse(p.updated_at) > failedAt) {
+      loginStates.delete(p.id);
+      loginFailedAt.delete(p.id);
+    }
   }
-  // Schnellweg-Knöpfe (z. B. "Mit Claude Code anmelden") sperren, solange der Login läuft.
+  // Disable shortcut buttons (e.g. "Sign in with Claude Code") while login is running.
   for (const button of document.querySelectorAll("[data-login-for]")) {
     button.disabled = isLoginRunning(button.dataset.loginFor);
   }
@@ -672,7 +687,7 @@ function applySnapshotSettings() {
     makeFormats();
     updatePinLabel();
     if (!settingsView.hidden) viewTitle.textContent = t("settings");
-    // "gespeichert / nichts gespeichert" neu abfragen, damit es in der neuen Sprache steht.
+    // Re-query "saved / not saved" so it appears in the new language.
     statusChecked.clear();
   }
   for (const radio of languageRadios) radio.checked = radio.value === snapshot.language_setting;
@@ -681,8 +696,8 @@ function applySnapshotSettings() {
 }
 const versionEl = document.getElementById("version");
 
-/** "#rrggbb" -> "#000000" oder "#ffffff", je nachdem, was besser lesbar ist
- *  (relative Helligkeit nach WCAG). Ohne Farbe: `undefined` (CSS-Standard gilt). */
+/** "#rrggbb" -> "#000000" or "#ffffff", whichever is more readable
+ *  (relative luminance per WCAG). Without a color: `undefined` (CSS default applies). */
 function textColorOn(hex) {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex ?? "");
   if (!m) return undefined;
@@ -694,15 +709,15 @@ function textColorOn(hex) {
   return luminance > 0.18 ? "#000000" : "#ffffff";
 }
 
-/** Windows-Optik übernehmen: Akzentfarben als CSS-Variablen, durchscheinend ja/nein.
- *  (`style.setProperty` ist mit der strengen CSP erlaubt, Inline-Styles im HTML nicht.) */
+/** Apply Windows look: accent colors as CSS variables, translucency on/off.
+ *  (`style.setProperty` is allowed under the strict CSP; inline HTML styles are not.) */
 function applyLook(look) {
   const root = document.documentElement;
   const setVar = (name, value) =>
     value ? root.style.setProperty(name, value) : root.style.removeProperty(name);
   setVar("--sys-accent-on-dark", look?.accent_on_dark);
   setVar("--sys-accent-on-light", look?.accent_on_light);
-  // Schrift auf Akzentflächen: schwarz auf hellen, weiß auf dunklen Akzentfarben.
+  // Text on accent surfaces: black on light accent colors, white on dark ones.
   setVar("--sys-on-accent-on-dark", textColorOn(look?.accent_on_dark));
   setVar("--sys-on-accent-on-light", textColorOn(look?.accent_on_light));
   root.classList.toggle("translucent", Boolean(look?.translucent));
@@ -721,11 +736,11 @@ function render() {
     : "";
 
   for (const card of authCards) {
-    // Anmelde-Karten gelten pro Anbieter-Art (`kind`), nicht pro einzelner Karte.
+    // Sign-in cards apply per provider kind (`kind`), not per individual card.
     const kind = card.dataset.provider;
     const ofKind = snapshot.providers.filter((p) => p.kind === kind);
     card.hidden = ofKind.length === 0;
-    // Gespeicherten Status nur für aktive Anbieter abfragen, einmal nach dem Start.
+    // Query saved status only for active providers, once after startup.
     if (ofKind.length > 0 && !statusChecked.has(kind)) {
       statusChecked.add(kind);
       statusUpdaters.get(kind)?.();
@@ -733,10 +748,10 @@ function render() {
   }
   renderProviderList();
 
-  // Scrollposition merken, sonst springt das Panel bei jedem Update nach oben.
+  // Preserve scroll position, otherwise the panel jumps to the top on every update.
   const scrollTop = mainView.scrollTop;
   const shown = sortByOrder(snapshot.providers).filter(isShownInMain);
-  // Ziehen nur sinnvoll, wenn es mindestens zwei Karten gibt.
+  // Dragging only makes sense when there are at least two cards.
   cardsEl.classList.toggle("sortable", shown.length > 1);
   cardsEl.replaceChildren();
   if (snapshot.providers.length === 0) {
@@ -756,7 +771,7 @@ function render() {
 
 refreshBtn.addEventListener("click", () => invoke("refresh_now"));
 
-// Jede Anmelde-Karte bekommt dieselbe Logik; `provider` sagt Rust, welches Geheimnis gemeint ist.
+// Every sign-in card gets the same logic; `provider` tells Rust which secret is meant.
 for (const card of authCards) {
   const provider = card.dataset.provider;
   const input = card.querySelector("input");
@@ -771,11 +786,11 @@ for (const card of authCards) {
     }
   };
 
-  // Nur Speichern/Entfernen: der Schnellweg-Knopf gehört nicht zur Sperre.
+  // Save/Remove only: the quick-action button is not part of this lock.
   const buttons = [...card.querySelectorAll(".save, .clear")];
 
-  // Während eine Aktion läuft, Buttons sperren: verhindert, dass ein Doppelklick
-  // ein zweites Mal (dann mit leerem Feld) speichert und "gespeichert" überschreibt.
+  // Lock buttons while an action is running: prevents a double-click from saving
+  // a second time (with an empty input) and overwriting "saved".
   const runLocked = async (action) => {
     if (buttons.some((b) => b.disabled)) return;
     buttons.forEach((b) => (b.disabled = true));
@@ -804,12 +819,12 @@ for (const card of authCards) {
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") card.querySelector(".save").click();
   });
-  // Nicht sofort aufrufen: erst `render()` weiß, ob der Anbieter aktiv ist.
+  // Do not call immediately: only `render()` knows whether the provider is active.
   statusUpdaters.set(provider, updateStatus);
 }
 
-// Eingetippte Zugangsdaten nicht im Fenster liegen lassen: beim Verlassen des
-// Anmelde-Menüs und beim Verstecken des Panels alle Eingabefelder leeren.
+// Do not leave typed credentials sitting in the window: clear all input fields
+// when leaving the sign-in menu or hiding the panel.
 function clearSecretInputs() {
   authCards.forEach((card) => (card.querySelector("input").value = ""));
 }
@@ -819,15 +834,18 @@ document.addEventListener("visibilitychange", () => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    // Erst aus dem Anmelde-Menü zurück, beim zweiten Esc Panel schließen.
+    // First Esc leaves the sign-in menu; second Esc closes the panel.
     if (!settingsView.hidden) showSettings(false);
     else invoke("hide_panel");
   }
   if (e.key === "F5") { e.preventDefault(); invoke("refresh_now"); }
 });
 
-// Rechtsklick-Menü des Browsers abschalten, das Panel soll sich wie eine App anfühlen.
-document.addEventListener("contextmenu", (e) => e.preventDefault());
+// Disable the browser context menu so the panel feels like a native app,
+// except in text fields (right-click -> Paste for API keys).
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest("input, textarea")) e.preventDefault();
+});
 
 listen("snapshot", (event) => {
   snapshot = event.payload;
@@ -835,22 +853,22 @@ listen("snapshot", (event) => {
   render();
 });
 
-// Countdowns regelmäßig neu berechnen – nur die Hauptansicht und nur, wenn sie
-// sichtbar ist. Das Anmelde-Menü ändert sich nur mit einem neuen Snapshot.
+// Periodically recalculate countdowns - only in the main view and only while
+// visible. The sign-in menu only changes when a new snapshot arrives.
 function refreshCountdowns() {
   if (document.hidden || mainView.hidden) return;
-  // Nur die Countdown-Texte neu setzen, nicht alle Karten neu bauen: Sonst gingen
-  // Klicks auf Knöpfe (z. B. "Neu anmelden") verloren, die gerade ersetzt werden.
+  // Only update countdown texts instead of rebuilding all cards: otherwise clicks
+  // on buttons (e.g. "Sign in again") would be lost while they are being replaced.
   for (const reset of cardsEl.querySelectorAll(".reset[data-resets-at]")) {
     const parts = [reset.dataset.detail, formatReset(reset.dataset.resetsAt)].filter(Boolean);
     reset.textContent = parts.join(" · ");
   }
 }
 setInterval(refreshCountdowns, 30_000);
-// Beim Öffnen des Panels sofort aktuelle Countdowns zeigen.
+// Show up-to-date countdowns immediately when the panel opens.
 window.addEventListener("focus", refreshCountdowns);
 
-// Startzustand holen. Ist schon ein (neueres) Event angekommen, nicht überschreiben.
+// Fetch initial state. Do not overwrite if a (newer) event has already arrived.
 invoke("get_snapshot").then((s) => {
   if (snapshot === null) {
     snapshot = s;

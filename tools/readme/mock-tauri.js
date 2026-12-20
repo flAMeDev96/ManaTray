@@ -1,14 +1,14 @@
-// Ersatz für Tauri im Browser: Damit läuft das echte Panel (ui/…) mit erfundenen
-// Beispieldaten, z. B. für die Screenshots in der README. Keine echten Konten.
+// Browser shim for Tauri: runs the real panel (ui/...) with fabricated sample data,
+// e.g. for the README screenshots. No real accounts.
 //
-// Parameter in der Adresse: ?lang=de|en&theme=dark|light|taskbar&taskbar=%23hex&view=main|settings
+// URL query parameters: ?lang=de|en&theme=dark|light|taskbar&taskbar=%23hex&view=main|settings
 (() => {
   const params = new URLSearchParams(location.search);
   const lang = params.get("lang") === "en" ? "en" : "de";
   const theme = params.get("theme") ?? "dark";
   const taskbarColor = params.get("taskbar") ?? "#3b2a6b";
 
-  // theme.js liest die Wahl aus localStorage: vorher setzen.
+  // theme.js reads the selection from localStorage, so set it beforehand.
   try {
     if (theme === "light" || theme === "dark") localStorage.setItem("manatray.theme", theme);
     else localStorage.removeItem("manatray.theme");
@@ -60,7 +60,7 @@
       taskbar_light: theme === "light",
     },
   };
-  // Nicht eingerichtete Anbieter für die Anmeldeliste in den Einstellungen.
+  // Unconfigured providers for the login list in settings.
   for (const [id, name] of [["magnific", "Magnific"], ["zai", "z.ai"], ["minimax", "MiniMax"], ["kimi", "Kimi Code"], ["mistral", "Mistral"], ["elevenlabs", "ElevenLabs"]]) {
     snapshot.providers.push({ id, kind: id, display_name: name, login: false, login_running: false, configured: false, error: null, updated_at: null, usage: null });
   }
@@ -75,13 +75,13 @@
     event: { listen: async () => () => {} },
   };
 
-  // Headless-Browser haben eine Mindestbreite: Panel auf feste Größe wie in der App
-  // (380 × 600) setzen; das Bild wird danach auf diese Größe zugeschnitten.
+  // Headless browsers enforce a minimum viewport width: force the panel to the
+  // app's fixed size (380 x 600); the screenshot is cropped to this size afterwards.
   const fix = document.createElement("style");
   fix.textContent = "html, body { width: 380px !important; height: 600px !important; }";
   document.head.append(fix);
 
-  // Einstellungen zeigen, sobald das Panel aufgebaut ist.
+  // Open settings once the panel has loaded.
   if (params.get("view") === "settings") {
     addEventListener("load", () => setTimeout(() => document.getElementById("settings-toggle")?.click(), 50));
   }

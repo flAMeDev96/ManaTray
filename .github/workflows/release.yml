@@ -1,5 +1,5 @@
-# Baut bei einem Versions-Tag (z. B. v0.1.0) den Installer und legt einen
-# Release-Entwurf an. Veröffentlicht wird er erst von Hand auf GitHub.
+# Builds the installer on a version tag (e.g. v0.1.0) and creates a draft
+# release. Publishing is done manually on GitHub.
 name: Release
 
 on:
@@ -13,35 +13,35 @@ jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write # nur dieser Job darf den Release-Entwurf anlegen
-      actions: read # SignPath liest das hochgeladene Artefakt
+      contents: write # only this job may create the draft release
+      actions: read # SignPath reads the uploaded artifact
     env:
-      # Tag nie direkt in ein Skript einsetzen (Befehls-Einschleusung über den
-      # Tag-Namen), sondern als Umgebungsvariable lesen und prüfen.
+      # Never interpolate the tag directly into a script (command injection via
+      # tag name); read and validate it from an environment variable instead.
       TAG_NAME: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Tag und Version prüfen
+      - name: Check tag and version
         run: |
-          if ($env:TAG_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "Ungültiger Tag: $env:TAG_NAME" }
+          if ($env:TAG_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid tag: $env:TAG_NAME" }
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $tauri = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
           if ("v$cargo" -ne $env:TAG_NAME -or "v$tauri" -ne $env:TAG_NAME) {
-            throw "Tag $env:TAG_NAME passt nicht zu Cargo.toml ($cargo) / tauri.conf.json ($tauri)"
+            throw "Tag $env:TAG_NAME does not match Cargo.toml ($cargo) / tauri.conf.json ($tauri)"
           }
 
-      - name: Rust installieren
+      - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
 
-      - name: Tauri CLI installieren
+      - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
-      # Jede Prüfung als eigener Schritt: In einem mehrzeiligen Schritt würde nur
-      # der Exit-Code des letzten Befehls zählen.
-      - name: Formatierung
+      # Each check as its own step: in a multi-line step only the exit code of
+      # the last command would count.
+      - name: Formatting
         run: cargo fmt --check
 
       - name: Clippy
@@ -50,15 +50,15 @@ jobs:
       - name: Tests
         run: cargo test
 
-      - name: Installer bauen
-        # Gleiches Skript wie lokal: entfernt Build-Pfade aus dem Programm.
+      - name: Build installer
+        # Same script as locally: strips build paths from the binary.
         run: .\tools\build-release.ps1
 
-      # --- Signieren über SignPath (kostenlos für Open-Source-Projekte) -----------------
-      # Läuft nur, wenn es eingerichtet ist: Repository-Variablen SIGNPATH_ORGANIZATION_ID,
-      # SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG und das Secret SIGNPATH_API_TOKEN.
-      # Jede Signatur wird in SignPath von Hand freigegeben (siehe CODE_SIGNING.md).
-      - name: Installer für die Signatur hochladen
+      # --- Code signing via SignPath (free for open-source projects) ---------------------
+      # Runs only when configured: repository variables SIGNPATH_ORGANIZATION_ID,
+      # SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG and secret SIGNPATH_API_TOKEN.
+      # Every signature is approved manually in SignPath (see CODE_SIGNING.md).
+      - name: Upload installer for signing
         id: unsigned
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: actions/upload-artifact@v7
@@ -67,7 +67,7 @@ jobs:
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
-      - name: Installer signieren (SignPath, manuelle Freigabe)
+      - name: Sign installer (SignPath, manual approval)
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -77,18 +77,18 @@ jobs:
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
-          # Zeit für die Freigabe von Hand (4 Stunden).
+          # Time window for manual approval (4 hours).
           wait-for-completion-timeout-in-seconds: 14400
           output-artifact-directory: target/release/bundle/signed
 
-      - name: Release-Entwurf anlegen
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Signierter Installer, falls vorhanden, sonst der unsignierte.
+          # Signed installer if available, otherwise the unsigned one.
           $dir = if (Test-Path target\release\bundle\signed) { 'target\release\bundle\signed' } else { 'target\release\bundle\nsis' }
           $installers = @(Get-ChildItem "$dir\*-setup.exe" -Recurse)
-          if ($installers.Count -ne 1) { throw "Erwartet genau einen Installer in $dir, gefunden: $($installers.Count)" }
+          if ($installers.Count -ne 1) { throw "Expected exactly one installer in $dir, found: $($installers.Count)" }
           $installer = $installers[0]
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
           $signed = if ($dir -like '*signed') { 'Signed via SignPath.' } else { 'Not code-signed yet.' }
@@ -101,4 +101,4 @@ jobs:
             --repo $env:GITHUB_REPOSITORY `
             --title "ManaTray $env:TAG_NAME" `
             --notes $notes
-          if ($LASTEXITCODE -ne 0) { throw "gh release create fehlgeschlagen" }
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

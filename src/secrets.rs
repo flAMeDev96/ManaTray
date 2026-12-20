@@ -1,22 +1,22 @@
-//! Manuell eingetragene Geheimnisse (Claude-sessionKey, Hugging-Face-Token,
-//! Magnific-API-Key) im Windows Credential Manager ("Generische Anmeldeinformationen").
+//! Manually entered secrets (Claude sessionKey, Hugging Face token,
+//! Magnific API key) stored in Windows Credential Manager ("Generic Credentials").
 //!
-//! Jeder Provider, der so ein Geheimnis braucht, beschreibt es mit einer
-//! `Secret`-Konstante. Speichern, Lesen und Löschen laufen dann hier zentral.
+//! Each provider that needs such a secret defines a `Secret` constant.
+//! Saving, reading, and deleting are handled centrally here.
 
 use anyhow::{Context, Result};
 
-/// Dienstname im Credential Manager.
+/// Service name in Credential Manager.
 const KEYRING_SERVICE: &str = "ManaTray";
 
-/// Beschreibung eines Geheimnisses.
+/// Description of a secret.
 ///
-/// `validate` ist ein Funktionszeiger (`fn(...) -> ...`): Jeder Provider gibt
-/// seine eigene Formatprüfung mit, ohne dass `secrets.rs` sie kennen muss.
+/// `validate` is a function pointer (`fn(...) -> ...`): each provider supplies
+/// its own format check without `secrets.rs` needing to know about it.
 pub struct Secret {
-    /// Name des Eintrags im Credential Manager.
+    /// Entry name in Credential Manager.
     pub keyring_user: &'static str,
-    /// Prüft das Format und gibt den bereinigten Wert zurück.
+    /// Validates the format and returns the sanitized value.
     pub validate: fn(&str) -> Result<&str>,
 }
 
@@ -30,16 +30,16 @@ impl Secret {
         })
     }
 
-    /// Gespeicherter Wert, `None` wenn keiner (oder nur ein leerer) eingetragen ist.
+    /// Stored value, or `None` if none (or only whitespace) is saved.
     ///
-    /// Der Wert wird erneut geprüft, denn man kann ihn in der Windows-
-    /// Anmeldeinformationsverwaltung auch von Hand ändern.
+    /// Re-validated on load because users can also edit entries manually in
+    /// Windows Credential Manager.
     pub fn load(&self) -> Result<Option<String>> {
         let value = match self.entry()?.get_password() {
             Ok(value) => value,
             Err(keyring::Error::NoEntry) => return Ok(None),
-            // `{e:#}` (Display) ist hier sicher; `{e:?}` (Debug) könnte bei
-            // `BadEncoding` die gespeicherten Bytes zeigen – nie so ausgeben.
+            // `{e:#}` (Display) is safe here; `{e:?}` (Debug) could expose the raw
+            // stored bytes on `BadEncoding` – never format it with Debug.
             Err(err) => {
                 return Err(err).with_context(|| {
                     tr!(
@@ -61,7 +61,7 @@ impl Secret {
         Ok(Some(clean.to_string()))
     }
 
-    /// Prüft das Format und speichert. Die Gültigkeit beim Anbieter zeigt erst die nächste Abfrage.
+    /// Validates the format and saves the value. Whether the provider accepts it is checked on the next fetch.
     pub fn store(&self, value: &str) -> Result<()> {
         let value = (self.validate)(value)?;
         self.entry()?.set_password(value).with_context(|| {
@@ -72,7 +72,7 @@ impl Secret {
         })
     }
 
-    /// Entfernt den Wert (kein Fehler, wenn keiner gespeichert war).
+    /// Deletes the value (not an error if none was stored).
     pub fn delete(&self) -> Result<()> {
         match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -86,14 +86,14 @@ impl Secret {
     }
 }
 
-/// Gemeinsame Regel für Werte, die in einem HTTP-Header landen:
-/// nur sichtbare ASCII-Zeichen, keine Leerzeichen, kein ';'.
+/// Common rule for values placed in an HTTP header:
+/// visible ASCII characters only, no whitespace, no ';'.
 pub fn is_header_safe(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic() && c != ';')
 }
 
-/// Plausible Länge: deutlich mehr als nur das Präfix, aber nicht absurd lang.
-/// (Windows begrenzt Einträge im Credential Manager auf 2560 Bytes = 1280 UTF-16-Zeichen.)
+/// Plausible length: clearly longer than just the prefix, but not absurdly long.
+/// (Windows limits Credential Manager entries to 2560 bytes = 1280 UTF-16 characters.)
 pub fn has_plausible_length(value: &str, prefix: &str) -> bool {
     value.len() >= prefix.len() + 8 && value.len() <= 1024
 }

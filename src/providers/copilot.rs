@@ -1,38 +1,34 @@
-//! GitHub Copilot: monatlicher Verbrauch an AI-Credits (bzw. Premium Requests
-//! bei Legacy-Plänen).
+//! GitHub Copilot: monthly usage of AI credits (or premium requests on legacy plans).
 //!
-//! UNGETESTET mit echtem Konto – gebaut nach der offiziellen GitHub-Doku (Stand Dez. 2026):
+//! UNTESTED with a real account -- built from the official GitHub docs (as of Dec 2026):
 //! - https://docs.github.com/en/rest/users/users#get-the-authenticated-user
 //! - https://docs.github.com/en/rest/billing/usage
 //!
-//! Ablauf in zwei Schritten (beide rein lesend):
-//! 1. `GET https://api.github.com/user` liefert den Benutzernamen (`login`).
+//! Two-step flow (both read-only):
+//! 1. `GET https://api.github.com/user` returns the username (`login`).
 //! 2. `GET https://api.github.com/users/{login}/settings/billing/{kind}/usage?year=YYYY&month=M`
-//!    (aktuelles UTC-Jahr und aktueller UTC-Monat). `kind` ist normalerweise
-//!    `ai_credit`; für Legacy-Pläne (`pro-legacy`, `pro+-legacy`) stattdessen
-//!    `premium_request`.
+//!    (current UTC year and current UTC month). `kind` is normally `ai_credit`;
+//!    for legacy plans (`pro-legacy`, `pro+-legacy`) it is `premium_request` instead.
 //!
-//! Authentifizierung & Header:
-//! - `Authorization: Bearer <token>` (`github_pat_…` oder `ghp_…`),
+//! Authentication & headers:
+//! - `Authorization: Bearer <token>` (`github_pat_...` or `ghp_...`),
 //!   `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2026-03-10`.
-//! - Ein Fine-grained Personal Access Token braucht das Konto-Recht „Plan“
-//!   (read-only / nur lesend).
-//! - Wichtig: Über eine Organisation oder ein Enterprise bezahlte Copilot-Sitze
-//!   werden von dieser persönlichen User-Billing-API nicht abgedeckt – sie liefert
-//!   nur Daten für selbst bezahlte Einzelabos.
+//! - A fine-grained Personal Access Token needs the "Plan" account permission
+//!   (read-only).
+//! - Important: Copilot seats paid by an organization or enterprise are not covered
+//!   by this personal user billing API -- it only returns data for individually paid plans.
 //!
-//! Antwort & Kontingent:
-//! - `usageItems`: Liste mit `grossQuantity` und `unitType` (`ai-credits` bzw.
-//!   `requests`). Verbrauchte Menge = Summe von `grossQuantity` aller passenden
-//!   Einträge.
-//! - Enthaltene Monatskontingente (Einstellung in `config.toml` unter
-//!   `[providers.copilot]` über `plan` bzw. `monthly_limit` als Überschreibung):
-//!   `pro` = 1.500, `pro+` = 7.000, `max` = 20.000 AI-Credits; Legacy:
-//!   `pro-legacy` = 300, `pro+-legacy` = 1.500 Premium Requests; `free` = unbekannt.
-//! - Reset jeweils am 1. des Folgemonats um 00:00:00 UTC.
-//! - Fehler: 401 = Token ungültig/abgelaufen, 403 = Recht „Plan: read“ fehlt,
-//!   404 = keine Abrechnungsdaten (nur für selbst bezahlte Copilot-Abos),
-//!   429 = zu viele Anfragen.
+//! Response & quota:
+//! - `usageItems`: list with `grossQuantity` and `unitType` (`ai-credits` or
+//!   `requests`). Used amount = sum of `grossQuantity` across all matching items.
+//! - Included monthly quotas (configured in `config.toml` under
+//!   `[providers.copilot]` via `plan` or `monthly_limit` as an override):
+//!   `pro` = 1,500, `pro+` = 7,000, `max` = 20,000 AI credits; legacy:
+//!   `pro-legacy` = 300, `pro+-legacy` = 1,500 premium requests; `free` = unknown.
+//! - Resets on the 1st of the following month at 00:00:00 UTC.
+//! - Errors: 401 = token invalid/expired, 403 = missing "Plan: read" permission,
+//!   404 = no billing data (only for personally paid Copilot plans),
+//!   429 = too many requests.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -40,7 +36,9 @@ use chrono::{DateTime, Datelike, TimeZone, Utc};
 use reqwest::StatusCode;
 use serde::Deserialize;
 
-use super::common::{check_status, format_number, load_key, unreachable, validate_api_key};
+use super::common::{
+    check_status, format_number, load_key, remaining_from_used_ratio, unreachable, validate_api_key,
+};
 use super::{Provider, http_client, read_json_limited};
 use crate::config::Config;
 use crate::model::{ProviderUsage, UsageWindow};
@@ -50,14 +48,14 @@ const HOST: &str = "api.github.com";
 const USER_URL: &str = "https://api.github.com/user";
 const API_VERSION: &str = "2026-03-10";
 
-/// Der im Anmelde-Menü eingetragene GitHub-Token (Credential Manager).
+/// The GitHub token entered in the sign-in menu (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "github-copilot-token",
     validate: validate_token,
 };
 
-/// Bekannte Copilot-Pläne aus der Konfiguration (`[providers.copilot] plan = …`).
-/// `Copy` erlaubt das einfache Weitergeben als Wert ohne `.clone()`.
+/// Known Copilot plans from config (`[providers.copilot] plan = ...`).
+/// `Copy` allows passing by value without calling `.clone()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Plan {
     Pro,
@@ -98,7 +96,7 @@ impl Plan {
         }
     }
 
-    /// Offiziell enthaltenes Monatskontingent (AI-Credits bzw. Premium Requests).
+    /// Officially included monthly quota (AI credits or premium requests).
     fn included_limit(self) -> Option<f64> {
         match self {
             Self::Pro => Some(1_500.0),
@@ -118,7 +116,7 @@ pub struct Copilot {
 }
 
 impl Copilot {
-    /// Liest `[providers.copilot]` (`plan` und `monthly_limit`) aus der Konfiguration.
+    /// Reads `[providers.copilot]` (`plan` and `monthly_limit`) from the configuration.
     pub fn from_config(config: &Config) -> Self {
         let cfg = config.providers.get("copilot");
         let plan = cfg.and_then(|p| p.plan.as_deref()).and_then(Plan::parse);
@@ -170,14 +168,14 @@ impl Provider for Copilot {
     async fn fetch(&self) -> Result<ProviderUsage> {
         let token = load_key(&SECRET).await?;
 
-        // Schritt 1: Benutzernamen des angemeldeten Kontos abfragen.
+        // Step 1: fetch the username of the signed-in account.
         let user_response = self.get_github(USER_URL, &token).await?;
         check_response_status(user_response.status(), false)?;
         let user: UserResponse = read_json_limited(user_response).await?;
-        // Vor dem Einsetzen in den URL-Pfad streng prüfen (keine Pfad-Manipulation).
+        // Strictly validate before interpolating into the URL path (no path manipulation).
         let login = validate_login(user.login.as_deref().unwrap_or(""))?;
 
-        // Schritt 2: Monatsverbrauch über die User-Billing-API laden.
+        // Step 2: load monthly usage from the user billing API.
         let now = Utc::now();
         let legacy = self.is_legacy();
         let url = usage_url(login, legacy, now);
@@ -189,7 +187,7 @@ impl Provider for Copilot {
     }
 }
 
-/// GitHub-Fehlercodes auf eigene, feste Meldungen abbilden (nie Servertext anzeigen).
+/// Map GitHub error status codes to our own fixed messages (never show server text).
 fn check_response_status(status: StatusCode, billing_endpoint: bool) -> Result<()> {
     match status {
         StatusCode::UNAUTHORIZED => bail!(tr!(
@@ -208,7 +206,7 @@ fn check_response_status(status: StatusCode, billing_endpoint: bool) -> Result<(
     }
 }
 
-/// Prüft den Benutzernamen aus `/user`: 1 bis 39 Zeichen aus `[A-Za-z0-9-]`.
+/// Validates the username from `/user`: 1 to 39 characters from `[A-Za-z0-9-]`.
 fn validate_login(login: &str) -> Result<&str> {
     let valid = !login.is_empty()
         && login.len() <= 39
@@ -237,18 +235,18 @@ fn usage_url(login: &str, legacy: bool, now: DateTime<Utc>) -> String {
     )
 }
 
-/// Erster Tag des nächsten Monats um 00:00:00 UTC (monatlicher Reset).
+/// First day of the next month at 00:00:00 UTC (monthly reset).
 fn next_month_start(now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let (year, month) = if now.month() == 12 {
         (now.year().checked_add(1)?, 1)
     } else {
         (now.year(), now.month() + 1)
     };
-    // `.single()` wandelt das `chrono`-Ergebnis in `Option` (UTC hat keine Zeitumstellung).
+    // `.single()` converts the `chrono` result into an `Option` (UTC has no DST).
     Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0).single()
 }
 
-/// Passt `unitType` zum erwarteten Einheitentyp? Fehlt `unitType`, zählt der Eintrag mit.
+/// Does `unitType` match the expected unit? If `unitType` is missing, the item still counts.
 fn matches_unit(unit_type: Option<&str>, expected: &str) -> bool {
     match unit_type.map(str::trim).filter(|u| !u.is_empty()) {
         Some(unit) => unit.eq_ignore_ascii_case(expected),
@@ -257,7 +255,7 @@ fn matches_unit(unit_type: Option<&str>, expected: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformate (laut offizieller GitHub-Doku)
+// Response formats (per official GitHub docs)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -265,7 +263,7 @@ struct UserResponse {
     login: Option<String>,
 }
 
-/// `rename_all = "camelCase"` übersetzt JSON-Namen wie `usageItems` auf Rust-`snake_case`.
+/// `rename_all = "camelCase"` maps JSON names like `usageItems` to Rust `snake_case`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsageResponse {
@@ -291,23 +289,27 @@ impl UsageResponse {
     ) -> ProviderUsage {
         let legacy = plan.is_some_and(Plan::is_legacy);
         let expected_unit = if legacy { "requests" } else { "ai-credits" };
-        // Fehlt `usageItems` ganz, ist der Verbrauch unbekannt (nicht 0). Eine leere
-        // Liste heißt "noch nichts verbraucht". Hat ein passender Eintrag keine gültige
-        // Menge, ist die Summe nicht verlässlich: dann ebenfalls unbekannt.
-        // `collect::<Option<Vec<_>>>()` ergibt `None`, sobald ein Element `None` ist.
+        // If `usageItems` is missing altogether, usage is unknown (not 0). An empty
+        // list means "nothing used yet". If any matching item lacks a valid quantity,
+        // the sum is unreliable, so treat usage as unknown as well. Items that are
+        // all in other units are unknown too (an unexpected format, not "0 used").
+        // `collect::<Option<Vec<_>>>()` returns `None` as soon as any element is `None`.
         let used: Option<f64> = self.usage_items.and_then(|items| {
-            items
+            let was_empty = items.is_empty();
+            let quantities = items
                 .into_iter()
                 .filter(|item| matches_unit(item.unit_type.as_deref(), expected_unit))
                 .map(|item| item.gross_quantity.filter(|q| q.is_finite() && *q >= 0.0))
-                .collect::<Option<Vec<f64>>>()
-                .map(|quantities| quantities.iter().sum::<f64>())
-                .filter(|sum| sum.is_finite())
+                .collect::<Option<Vec<f64>>>()?;
+            if quantities.is_empty() && !was_empty {
+                return None;
+            }
+            Some(quantities.iter().sum::<f64>()).filter(|sum| sum.is_finite())
         });
 
         let limit = limit.filter(|l| l.is_finite() && *l > 0.0);
         let remaining_fraction = match (used, limit) {
-            (Some(u), Some(l)) => Some((1.0 - u / l).clamp(0.0, 1.0)),
+            (Some(u), Some(l)) => remaining_from_used_ratio(u / l),
             _ => None,
         };
 
@@ -350,7 +352,7 @@ impl UsageResponse {
     }
 }
 
-/// GitHub-Tokens beginnen mit `github_pat_` (fine-grained) oder `ghp_` (klassisch).
+/// GitHub tokens start with `github_pat_` (fine-grained) or `ghp_` (classic).
 fn validate_token(key: &str) -> Result<&str> {
     validate_api_key(key, &["github_pat_", "ghp_"])
 }
@@ -372,7 +374,7 @@ mod tests {
 
     #[test]
     fn ai_credits_example_sum_and_year_boundary_reset() {
-        // Beispiel an der offiziellen GitHub-Doku orientiert; Dezember -> Januar.
+        // Example modeled after the official GitHub docs; December -> January.
         let now = Utc.with_ymd_and_hms(2026, 12, 20, 15, 0, 0).unwrap();
         let json = r#"{
             "timePeriod": {"year": 2026, "month": 12},
@@ -412,7 +414,8 @@ mod tests {
         assert_eq!(usage.source.as_deref(), Some("GitHub Billing API"));
         let w = &usage.windows[0];
         assert_eq!(w.label, "AI-Credits (Monat)");
-        assert!((w.remaining_fraction.unwrap() - (1.0 - 123.4 / 1500.0)).abs() < 1e-9);
+        // Rounded to 4 decimal places (see `remaining_from_used_ratio`).
+        assert!((w.remaining_fraction.unwrap() - (1.0 - 123.4 / 1500.0)).abs() < 1e-4);
         assert_eq!(w.detail.as_deref(), Some("123 von 1.500 verbraucht"));
         assert_eq!(
             w.resets_at.unwrap().to_rfc3339(),
@@ -462,7 +465,7 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 5, 10, 12, 0, 0).unwrap();
         let json = r#"{"usageItems": [{"unitType": "ai-credits", "grossQuantity": 123}]}"#;
 
-        // Kein Plan konfiguriert -> kein Anteil, Hinweis auf Konfiguration.
+        // No plan configured -> no fraction, hint to configure a plan.
         let no_plan = parse(json, None, None, now);
         assert_eq!(no_plan.plan, None);
         assert_eq!(no_plan.windows[0].remaining_fraction, None);
@@ -471,13 +474,13 @@ mod tests {
             Some("123 verbraucht – Plan in der Konfiguration angeben")
         );
 
-        // Free -> Limit unbekannt, aber kein Hinweis mehr, einen Plan einzutragen.
+        // Free -> unknown limit, but no longer prompt to set a plan.
         let free = parse(json, Some(Plan::Free), None, now);
         assert_eq!(free.plan.as_deref(), Some("Free"));
         assert_eq!(free.windows[0].remaining_fraction, None);
         assert_eq!(free.windows[0].detail.as_deref(), Some("123 verbraucht"));
 
-        // Überziehung -> auf 0.0 begrenzt.
+        // Overdraft -> clamped to 0.0.
         let over = parse(
             r#"{"usageItems": [{"unitType": "ai-credits", "grossQuantity": 2000}]}"#,
             Some(Plan::Pro),
@@ -490,7 +493,7 @@ mod tests {
             Some("2.000 von 1.500 verbraucht")
         );
 
-        // `monthly_limit` aus der Konfiguration überschreibt das Plankontingent.
+        // `monthly_limit` from config overrides the plan quota.
         let cfg: Config = toml::from_str(
             r#"
             [providers.copilot]
@@ -508,7 +511,7 @@ mod tests {
     fn empty_missing_and_invalid_values() {
         let now = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
 
-        // Leere Liste zu Monatsbeginn = 0 verbraucht (100 % übrig).
+        // Empty list at the start of the month = 0 used (100% remaining).
         let empty = parse(
             r#"{"usageItems": []}"#,
             Some(Plan::Pro),
@@ -521,7 +524,7 @@ mod tests {
             Some("0 von 1.500 verbraucht")
         );
 
-        // Fehlendes `usageItems` (z. B. Fehler-Envelope) -> unbekannt, nicht 0 %.
+        // Missing `usageItems` (e.g. error envelope) -> unknown, not 0%.
         let missing = parse(
             r#"{"message": "Not Found"}"#,
             Some(Plan::Pro),
@@ -534,8 +537,8 @@ mod tests {
             Some("Verbrauch unbekannt")
         );
 
-        // Ungültige (negative/fehlende) Einzelwerte: Summe nicht verlässlich -> unbekannt
-        // (vorher wurden sie ignoriert und ergaben fälschlich 100 % Rest).
+        // Invalid (negative/missing) individual values: sum is unreliable -> unknown
+        // (previously they were ignored and falsely yielded 100% remaining).
         let negative = parse(
             r#"{"usageItems": [{"unitType": "ai-credits", "grossQuantity": -50}, {"unitType": "ai-credits"}]}"#,
             Some(Plan::Pro),
@@ -633,7 +636,7 @@ mod tests {
 
     #[test]
     fn token_validation() {
-        // Erfundene Werte, keine echten Tokens.
+        // Fabricated values, not real tokens.
         assert_eq!(
             validate_token(" github_pat_1234567890abcdef ").unwrap(),
             "github_pat_1234567890abcdef"

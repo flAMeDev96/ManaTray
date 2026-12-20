@@ -1,4 +1,4 @@
-//! Gemeinsamer Zustand der App: welche Provider aktiv sind und was sie zuletzt gemeldet haben.
+//! Shared application state: which providers are active and what they last reported.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,21 +16,21 @@ use crate::providers::{self, NotConfigured, Provider};
 pub struct AppState {
     pub config: Config,
     providers: Vec<Arc<dyn Provider>>,
-    /// `Mutex` schützt die Daten, weil Hintergrund-Task und Panel-Befehle
-    /// gleichzeitig darauf zugreifen. Wer `lock()` aufruft, hat sie exklusiv,
-    /// bis die zurückgegebene "Guard"-Variable aus dem Gültigkeitsbereich fällt.
+    /// `Mutex` guards the data because the background task and panel commands
+    /// access it concurrently. Calling `lock()` grants exclusive access until
+    /// the returned guard variable goes out of scope.
     snapshot: Mutex<Snapshot>,
-    /// Signal für "jetzt aktualisieren" (Refresh-Button, Tray-Menü).
+    /// Signal for "refresh now" (refresh button, tray menu).
     pub refresh_now: Notify,
-    /// Spracheinstellung ("auto", "de", "en"); im Panel umschaltbar.
+    /// Language setting ("auto", "de", "en"); toggleable in the panel.
     language_setting: Mutex<String>,
-    /// Liegt gerade der durchscheinende Fenstereffekt auf dem Panel?
-    /// `AtomicBool`: ein Ja/Nein, das mehrere Threads ohne Mutex lesen/schreiben dürfen.
+    /// Is the translucent window effect currently applied to the panel?
+    /// `AtomicBool`: a boolean that multiple threads can read/write without a Mutex.
     pub translucent: AtomicBool,
-    /// Reihenfolge der Karten aus dem Panel (Karten-IDs), für das Tray-Icon.
+    /// Order of cards from the panel (card IDs), for the tray icon.
     order: Mutex<Vec<String>>,
-    /// Laufende Logins: Ziel (Programm + Codex-Ordner) -> Karten-ID. Gesperrt wird
-    /// nach Ziel, damit zwei Karten mit derselben Anmeldung nicht zweimal starten.
+    /// Running sign-ins: target (program + Codex dir) -> card ID. Locked by
+    /// target so two cards sharing the same sign-in do not launch it twice.
     logins: Mutex<HashMap<String, String>>,
 }
 
@@ -74,28 +74,28 @@ impl AppState {
         }
     }
 
-    /// Kopie des aktuellen Zustands, mit aktueller Sprache.
+    /// Copy of the current state, with the current language.
     pub fn snapshot(&self) -> Snapshot {
         let mut snap = self.snapshot.lock().unwrap().clone();
         self.stamp_language(&mut snap);
         snap
     }
 
-    /// Sprache und Einstellung zusammen unter derselben Sperre lesen, damit nie
-    /// eine neue Sprache mit der alten Einstellung (oder umgekehrt) zusammenkommt.
+    /// Read language and setting together under the same lock so a new
+    /// language can never be paired with an old setting (or vice versa).
     fn stamp_language(&self, snap: &mut Snapshot) {
         let setting = self.language_setting.lock().unwrap();
         snap.lang = i18n::current();
         snap.language_setting = setting.clone();
         drop(setting);
-        // Läuft für eine Karte gerade ein Login? (Panel zeigt dann "läuft …".)
+        // Is a sign-in currently running for a card? (Panel then shows "running ...".)
         let logins = self.logins.lock().unwrap();
         for p in &mut snap.providers {
             p.login_running = logins.values().any(|card| *card == p.id);
         }
         drop(logins);
-        // Akzentfarbe bei jedem Snapshot frisch lesen: So kommt eine in Windows
-        // geänderte Farbe spätestens mit der nächsten Aktualisierung an.
+        // Read accent color fresh on every snapshot so a color changed in
+        // Windows takes effect no later than the next refresh.
         let (accent_on_dark, accent_on_light) = look::accent_colors();
         let (taskbar_color, taskbar_light) = look::taskbar_color();
         snap.look = look::Look {
@@ -107,7 +107,7 @@ impl AppState {
         };
     }
 
-    /// Login-Befehl der Karte mit dieser ID (nur aktive Karten).
+    /// Sign-in command for the card with this ID (active cards only).
     pub fn login_command(
         &self,
         card_id: &str,
@@ -118,7 +118,7 @@ impl AppState {
             .login_command()
     }
 
-    /// Merkt sich einen laufenden Login; `false`, wenn für dieses Ziel schon einer läuft.
+    /// Records an active sign-in; returns `false` if one is already running for this target.
     pub fn begin_login(&self, target: &str, card_id: &str) -> bool {
         let mut logins = self.logins.lock().unwrap();
         if logins.contains_key(target) {
@@ -132,13 +132,13 @@ impl AppState {
         self.logins.lock().unwrap().remove(target);
     }
 
-    /// Reihenfolge der Karten (vom Panel gemeldet).
+    /// Order of cards (reported by the panel).
     pub fn order(&self) -> Vec<String> {
         self.order.lock().unwrap().clone()
     }
 
-    /// Neue Reihenfolge übernehmen. Begrenzt, weil sie vom Panel kommt:
-    /// höchstens 64 IDs à 64 Zeichen, sonst wird sie verworfen.
+    /// Apply a new order. Bounded because it comes from the panel:
+    /// at most 64 IDs of 64 characters each, otherwise ignored.
     pub fn set_order(&self, ids: Vec<String>) -> bool {
         let valid = ids.len() <= 64 && ids.iter().all(|id| id.len() <= 64);
         if valid {
@@ -147,9 +147,9 @@ impl AppState {
         valid
     }
 
-    /// Neue Spracheinstellung übernehmen (nur im Speicher; speichern macht `config`).
-    /// Gibt zurück, ob sich die angezeigte Sprache tatsächlich geändert hat
-    /// (z. B. "auto" -> "de" auf deutschem Windows ändert nichts).
+    /// Apply a new language setting (in memory only; `config` persists it).
+    /// Returns whether the displayed language actually changed
+    /// (e.g. "auto" -> "de" on German Windows changes nothing).
     pub fn set_language(&self, setting: &str) -> bool {
         let mut current_setting = self.language_setting.lock().unwrap();
         let before = i18n::current();
@@ -159,9 +159,9 @@ impl AppState {
         before != after
     }
 
-    /// Ist ein Provider dieser Art laut Konfiguration aktiv (also im Snapshot)?
-    /// Nach Art (`kind`), weil Anmelde-Karten und Geheimnisse pro Anbieter gelten,
-    /// nicht pro einzelner Karte.
+    /// Is a provider of this kind active according to the config (i.e. in the snapshot)?
+    /// Matched by `kind` because sign-in pages and secrets apply per provider,
+    /// not per individual card.
     pub fn is_active(&self, kind: &str) -> bool {
         self.snapshot
             .lock()
@@ -179,10 +179,10 @@ impl AppState {
         self.snapshot.lock().unwrap().refreshing = refreshing;
     }
 
-    /// Fragt alle Provider ab und übernimmt die Ergebnisse.
+    /// Queries all providers and applies the results.
     pub async fn refresh(&self) -> Snapshot {
-        // Wichtig: Den Mutex NICHT über ein `.await` hinweg halten.
-        // Wir sperren erst, wenn alle Ergebnisse da sind.
+        // Important: do NOT hold the Mutex across an `.await`.
+        // We only lock once all results are ready.
         let results = providers::fetch_all(&self.providers).await;
         let now = Utc::now();
 
@@ -199,8 +199,8 @@ impl AppState {
                     let configured = !err.is::<NotConfigured>();
                     entry.configured = Some(configured);
                     entry.error = Some(format!("{err:#}"));
-                    // Login/Token entfernt: alte Werte verwerfen. Sonst (z. B. Netzfehler)
-                    // bleiben sie stehen, damit man sie trotz Fehler noch sieht.
+                    // Login/token removed: discard stale values. Otherwise (e.g. network error)
+                    // keep them so they remain visible despite the error.
                     if !configured {
                         entry.usage = None;
                         entry.updated_at = None;
@@ -210,7 +210,7 @@ impl AppState {
         }
         snap.refreshing = false;
         let mut copy = snap.clone();
-        drop(snap); // Sperre freigeben, bevor `stamp_language` die andere Sperre nimmt.
+        drop(snap); // Release lock before `stamp_language` acquires the other lock.
         self.stamp_language(&mut copy);
         copy
     }

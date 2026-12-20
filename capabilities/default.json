@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Rechte für das Panel-Fenster: Events empfangen (listen/unlisten). Die eigenen Befehle (get_snapshot, set_secret, …) brauchen keine Freigabe hier und prüfen ihre Eingaben selbst.",
+  "description": "Permissions for the panel window: receive events (listen/unlisten). Custom commands (get_snapshot, set_secret, …) do not need permissions here and validate their inputs themselves.",
   "windows": ["panel"],
   "permissions": [
     "core:event:allow-listen",

@@ -1,6 +1,6 @@
-// Build-Skript: Cargo führt es vor dem Kompilieren aus.
-// tauri-build liest tauri.conf.json, bettet das Icon in die .exe ein
-// und erzeugt die Rechte-Schemata für die Fenster (capabilities/).
+// Build script: Cargo runs it before compiling.
+// tauri-build reads tauri.conf.json, embeds the icon in the .exe,
+// and generates the permission schemas for the windows (capabilities/).
 fn main() {
     tauri_build::build()
 }

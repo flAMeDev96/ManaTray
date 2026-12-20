@@ -1,17 +1,17 @@
-//! Hugging Face: ZeroGPU-Tageskontingent.
+//! Hugging Face: daily ZeroGPU quota.
 //!
-//! Offizielle, dokumentierte Hub-API (seit 2026, steht in
+//! Official, documented Hub API (since 2026, listed in
 //! https://huggingface.co/.well-known/openapi.json):
-//! `GET https://huggingface.co/api/spaces/zero-gpu/quota`, rein lesend.
+//! `GET https://huggingface.co/api/spaces/zero-gpu/quota`, read-only.
 //!
-//! Antwort: `base` = Gesamtkontingent in GPU-Sekunden (Free 300, PRO 2400 –
-//! kommt vom Server, ein bezahltes Konto zeigt also automatisch mehr),
-//! `current` = verbleibende Sekunden, `resetsAt` = Reset 24 h nach der ersten
-//! Nutzung (`null`, solange nichts verbraucht ist), optional `overquotaUsed`
-//! (bezahlte Sekunden über das Kontingent hinaus) und `runs` (Ausführungslimit).
+//! Response: `base` = total quota in GPU seconds (Free 300, PRO 2400 --
+//! comes from the server, so a paid account automatically shows more),
+//! `current` = remaining seconds, `resetsAt` = reset 24 h after first
+//! usage (`null` while nothing has been used), optional `overquotaUsed`
+//! (paid seconds beyond the quota), and `runs` (execution limit).
 //!
-//! Token: Fine-grained Token mit dem Recht
-//! "Billing > Read billing usage and payment method status", im Panel eingetragen.
+//! Token: Fine-grained token with the permission
+//! "Billing > Read billing usage and payment method status", entered in the panel.
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -25,7 +25,7 @@ use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 
 const QUOTA_URL: &str = "https://huggingface.co/api/spaces/zero-gpu/quota";
 
-/// Der im Panel eingetragene Token (Credential Manager).
+/// The token entered in the panel (Credential Manager).
 pub static SECRET: Secret = Secret {
     keyring_user: "huggingface-token",
     validate: validate_token,
@@ -54,13 +54,13 @@ impl Provider for HuggingFace {
     }
 
     fn configured_locally(&self) -> Option<bool> {
-        // `.ok()` macht aus Result ein Option (Fehler -> None = "weiß nicht"),
-        // `.map(...)` prüft dann, ob ein Token da ist.
+        // `.ok()` turns Result into Option (error -> None = "don't know"),
+        // `.map(...)` then checks whether a token is present.
         SECRET.load().ok().map(|token| token.is_some())
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Credential Manager blockiert kurz: eigener Thread (siehe codex.rs).
+        // Credential Manager blocks briefly: run on its own thread (see codex.rs).
         let Some(token) = tokio::task::spawn_blocking(|| SECRET.load()).await?? else {
             return Err(NotConfigured(trs!(
                 "nicht angemeldet (kein Token eingetragen)",
@@ -110,7 +110,7 @@ impl Provider for HuggingFace {
 }
 
 // ---------------------------------------------------------------------------
-// Antwortformat (laut OpenAPI-Spezifikation des Hubs)
+// Response format (per the Hub's OpenAPI specification)
 // ---------------------------------------------------------------------------
 
 /// `rename_all = "camelCase"`: JSON `resetsAt` -> Rust `resets_at`.
@@ -138,19 +138,19 @@ fn parse_time(text: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
-/// Anteil `rest / gesamt`, abgesichert gegen Division durch 0.
-/// `is_finite` schließt NaN/Unendlich aus (`clamp` würde NaN unverändert lassen).
+/// Ratio `remaining / total`, guarded against division by 0.
+/// `is_finite` excludes NaN/infinity (`clamp` would leave NaN unchanged).
 fn fraction(remaining: f64, total: f64) -> Option<f64> {
     (remaining.is_finite() && total.is_finite() && total > 0.0)
         .then(|| (remaining / total).clamp(0.0, 1.0))
 }
 
-/// Für die Anzeige: keine negativen Werte (auch kein "-0").
+/// For display: no negative values (not even "-0").
 fn non_negative(value: f64) -> f64 {
     if value > 0.0 { value } else { 0.0 }
 }
 
-/// "180 von 300 s übrig" – oder `None`, wenn es kein sinnvolles Gesamtkontingent gibt.
+/// "180 of 300 s left" -- or `None` when there is no meaningful total quota.
 fn amount_text(remaining: f64, total: f64, unit: &str) -> Option<String> {
     (total > 0.0).then(|| {
         tr!(
@@ -163,11 +163,11 @@ fn amount_text(remaining: f64, total: f64, unit: &str) -> Option<String> {
 }
 
 impl QuotaResponse {
-    /// Kann nicht fehlschlagen, deshalb direkt `ProviderUsage` statt `Result`.
+    /// Cannot fail, so returns `ProviderUsage` directly instead of `Result`.
     fn into_usage(self) -> ProviderUsage {
         let mut detail = amount_text(self.current, self.base, " s");
         if let Some(text) = detail.as_mut() {
-            // Erst ab einer halben Sekunde, sonst stünde dort "0 s über Credits".
+            // Only from half a second upward, otherwise it would show "0 s via credits".
             if let Some(extra) = self.overquota_used.filter(|s| *s >= 0.5) {
                 text.push_str(&tr!(
                     " · {extra:.0} s über Credits",
@@ -199,8 +199,8 @@ impl QuotaResponse {
             });
         }
 
-        // Planname nur als Hinweis aus den dokumentierten Kontingenten (Stand Dez. 2026);
-        // die Zahlen selbst kommen immer vom Server. Unbekannte Werte: kein Planname.
+        // Plan name only as a hint derived from the documented quotas (as of Dec 2026);
+        // the numbers themselves always come from the server. Unknown values: no plan name.
         let plan = match self.base.round() as i64 {
             300 => Some("Free"),
             2400 => Some("PRO/Team"),
@@ -215,7 +215,7 @@ impl QuotaResponse {
     }
 }
 
-/// Hugging-Face-Token beginnen mit "hf_".
+/// Hugging Face tokens start with "hf_".
 fn validate_token(token: &str) -> Result<&str> {
     let token = token.trim();
     if !token.starts_with("hf_") {
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn token_format() {
-        // Erfundene Werte, keine echten Token.
+        // Fabricated values, not real tokens.
         assert_eq!(
             validate_token(" hf_test12345678 ").unwrap(),
             "hf_test12345678"
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn odd_values_are_shown_sanely() {
-        // Leicht negativ (Überzug) -> 0 statt "-5", kein "noch nicht genutzt".
+        // Slightly negative (overdraft) -> 0 instead of "-5", and no "not used yet".
         let json = r#"{"base": 300, "current": -5, "resetsAt": null}"#;
         let usage = serde_json::from_str::<QuotaResponse>(json)
             .unwrap()
@@ -318,7 +318,7 @@ mod tests {
             Some("0 von 300 s übrig")
         );
 
-        // Kein Gesamtkontingent -> "unbekannt" und kein "0 von 0".
+        // No total quota -> "unknown" and no "0 of 0".
         let json = r#"{"base": 0, "current": 0, "resetsAt": null}"#;
         let usage = serde_json::from_str::<QuotaResponse>(json)
             .unwrap()

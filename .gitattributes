@@ -1,4 +1,4 @@
-# Text im Repository einheitlich mit LF speichern (Windows-Checkout bekommt CRLF).
+# Store text files consistently with LF in the repository (Windows checkout gets CRLF).
 * text=auto
 *.ps1 text eol=crlf
 *.png binary

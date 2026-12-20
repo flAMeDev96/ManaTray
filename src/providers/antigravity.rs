@@ -1,17 +1,17 @@
-//! Antigravity (Google AI Pro) über das `agy` CLI.
+//! Antigravity (Google AI Pro) via the `agy` CLI.
 //!
-//! `agy -p /usage --output-format json` beantwortet agy selbst, ohne Modell-Aufruf:
-//! kein Kontingentverbrauch, keine Unterhaltung, ca. 2–3 Sekunden.
+//! `agy -p /usage --output-format json` is answered locally by agy without calling a model:
+//! no quota consumption, no conversation, approx. 2-3 seconds.
 //!
-//! ACHTUNG: Vor agy 1.1.11 ist `-p /usage` ein normaler Prompt und würde
-//! Kontingent verbrauchen. Deshalb mehrere Sicherungen:
-//! - Version prüfen, bevor `/usage` überhaupt aufgerufen wird (erneut, sobald
-//!   sich die agy-Datei ändert, z. B. durch ein Update).
-//! - In der Antwort zuerst die Verbrauchszähler prüfen, unabhängig vom Rest.
-//! - Jede unklare Antwort (Zeitüberschreitung, kein gültiges JSON, unerwartetes
-//!   Format) stoppt weitere Aufrufe bis zum Neustart der App.
+//! WARNING: Before agy 1.1.11, `-p /usage` is a normal prompt and would
+//! consume quota. Therefore, several safeguards are in place:
+//! - Check the version before ever invoking `/usage` (re-check whenever
+//!   the agy binary changes, e.g. after an update).
+//! - Inspect the usage counters in the response first, regardless of the rest.
+//! - Any unclear response (timeout, invalid JSON, unexpected format)
+//!   stops further calls until the app is restarted.
 //!
-//! Fehlermeldungen enthalten nie rohe agy-Ausgaben, nur eigene Texte.
+//! Error messages never include raw agy output, only our own text.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,25 +21,25 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tokio::process::Command;
 
 use super::Provider;
 use crate::model::{ProviderUsage, UsageWindow};
 
-/// Ab dieser Version ist `/usage` im Print-Modus ein lokaler Befehl.
+/// Starting from this version, `/usage` in print mode is a local command.
 const MIN_VERSION: (u32, u32, u32) = (1, 1, 11);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Antigravity {
-    /// Geprüftes agy (absoluter Pfad + Änderungszeit der Datei). Ändert sich die
-    /// Datei, wird die Version neu geprüft. Den Mutex halten wir nie über ein `.await`.
+    /// Verified agy binary (absolute path + file modification time). If the
+    /// file changes, the version is re-checked. We never hold the Mutex across an `.await`.
     checked: Mutex<Option<CheckedAgy>>,
-    /// "Sicherung rausgeflogen": Nach einer unklaren Antwort rufen wir agy bis zum
-    /// Neustart der App nicht mehr auf. `AtomicBool` ist ein bool, den mehrere
-    /// Threads ohne Mutex sicher lesen und setzen können.
+    /// "Tripped breaker": After an unclear response, we stop calling agy until
+    /// the app is restarted. `AtomicBool` is a bool that multiple threads can
+    /// safely read and set without a Mutex.
     tripped: AtomicBool,
 }
 
@@ -49,7 +49,7 @@ struct CheckedAgy {
     modified: Option<SystemTime>,
 }
 
-/// Eigener Fehlertyp für "agy hat /usage als Prompt behandelt".
+/// Custom error type for "agy treated /usage as a prompt".
 #[derive(Debug)]
 struct QuotaSpent(String);
 
@@ -61,16 +61,17 @@ impl std::fmt::Display for QuotaSpent {
 
 impl std::error::Error for QuotaSpent {}
 
-/// Was beim Starten von agy schiefgehen kann. Ein `enum` mit Daten in den
-/// Varianten: `match` muss jeden Fall behandeln, keiner wird vergessen.
+/// What can go wrong when starting agy. An `enum` with data in its
+/// variants: `match` must handle every case, so none can be forgotten.
 #[derive(Debug)]
 enum RunError {
-    /// Programm ließ sich nicht starten (z. B. nicht gefunden).
+    /// Program could not be started (e.g. not found).
     Spawn(std::io::ErrorKind),
-    /// Keine Antwort innerhalb von `COMMAND_TIMEOUT`.
+    /// No response within `COMMAND_TIMEOUT`.
     Timeout,
-    /// Programm lief, endete aber mit einem Fehlercode.
-    Exit(Option<i32>),
+    /// Program ran, but exited with an error code. `printed`: it still wrote
+    /// something to stdout (unexpected for a failed `/usage`).
+    Exit { code: Option<i32>, printed: bool },
 }
 
 impl std::fmt::Display for RunError {
@@ -84,11 +85,13 @@ impl std::fmt::Display for RunError {
                 "agy hat nicht rechtzeitig geantwortet",
                 "agy did not respond in time"
             )),
-            RunError::Exit(Some(code)) => f.write_str(&tr!(
+            RunError::Exit {
+                code: Some(code), ..
+            } => f.write_str(&tr!(
                 "agy endete mit Exit-Code {code}",
                 "agy exited with code {code}"
             )),
-            RunError::Exit(None) => {
+            RunError::Exit { code: None, .. } => {
                 f.write_str(trs!("agy wurde abgebrochen", "agy was terminated"))
             }
         }
@@ -116,7 +119,7 @@ impl Provider for Antigravity {
     }
 
     fn configured_locally(&self) -> Option<bool> {
-        // Ohne agy-Programm: sicher nicht eingerichtet. Sonst entscheidet die Abfrage.
+        // Without the agy binary: definitely not configured. Otherwise the query decides.
         if candidates().is_empty() {
             Some(false)
         } else {
@@ -143,10 +146,15 @@ impl Provider for Antigravity {
             "--output-format",
             "json",
         ];
-        let stdout = match run(&agy, &args).await {
+        // If this future is dropped mid-run (e.g. the refresh loop's overall
+        // timeout), the guard trips the breaker: we cannot know what agy did.
+        let guard = TripOnDrop(&self.tripped);
+        let result = run(&agy, &args).await;
+        std::mem::forget(guard); // finished normally: the cases below decide
+        let stdout = match result {
             Ok(stdout) => stdout,
-            // Eine Zeitüberschreitung bei /usage (sonst ~3 s) deutet auf einen
-            // Modell-Aufruf hin: vorsorglich stoppen.
+            // A timeout on /usage (normally ~3 s) suggests a model call:
+            // stop as a precaution.
             Err(RunError::Timeout) => {
                 self.tripped.store(true, Ordering::Relaxed);
                 bail!(tr!(
@@ -154,20 +162,39 @@ impl Provider for Antigravity {
                     "agy did not respond in time – polling stopped as a precaution"
                 ));
             }
+            // Failed, but printed something: we cannot tell what agy did
+            // (maybe a model reply), so stop as a precaution too. A failure
+            // without output (e.g. offline) is just a normal, transient error.
+            Err(err @ RunError::Exit { printed: true, .. }) => {
+                self.tripped.store(true, Ordering::Relaxed);
+                return Err(anyhow::Error::from(err).context(tr!(
+                    "unklare Antwort von agy – Abfragen vorsorglich gestoppt",
+                    "unclear response from agy – polling stopped as a precaution"
+                )));
+            }
             Err(err) => return Err(err.into()),
         };
 
-        // agy lief erfolgreich: Alles, was jetzt nicht eindeutig eine
-        // Kontingent-Antwort ist, löst die Sicherung aus.
+        // agy ran successfully: anything that is not clearly a quota
+        // response trips the breaker.
         parse_usage(&stdout).inspect_err(|_| self.tripped.store(true, Ordering::Relaxed))
     }
 }
 
+/// Sets the breaker when dropped; `mem::forget` disarms it.
+struct TripOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for TripOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Antigravity {
-    /// Pfad zu einem geprüften agy. Bei unveränderter Datei aus dem Zwischenspeicher,
-    /// sonst neu suchen und die Version prüfen.
+    /// Path to a verified agy binary. Served from cache if the file is unchanged,
+    /// otherwise re-discovered and version-checked.
     async fn checked_agy(&self) -> Result<PathBuf> {
-        // Kopie aus dem Mutex holen und den Lock sofort wieder freigeben.
+        // Grab a copy from the Mutex and immediately release the lock.
         let cached = self.checked.lock().unwrap().clone();
         if let Some(c) = cached
             && c.modified.is_some()
@@ -186,45 +213,41 @@ fn modified_time(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Login-Befehl für agy (`agy login`, öffnet den Browser).
-/// `agy login` gibt es erst ab dieser Version.
+/// Login command for agy (`agy login`, opens the browser).
+/// `agy login` is only available starting from this version.
 const MIN_LOGIN_VERSION: (u32, u32, u32) = (1, 5, 28);
 
 pub(super) fn login_command() -> Result<crate::login::LoginCommand> {
-    let program = candidates()
-        .into_iter()
-        .next()
-        .ok_or_else(|| crate::login::not_installed("agy"))?;
-    // Version kurz abfragen (läuft in einem Hintergrund-Thread, siehe app.rs).
-    let mut version = std::process::Command::new(&program);
-    version.arg("--version");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000; // kein kurz aufblitzendes Fenster
-        version.creation_flags(CREATE_NO_WINDOW);
+    let programs = candidates();
+    if programs.is_empty() {
+        return Err(crate::login::not_installed("agy"));
     }
-    let found = version
-        .output()
-        .ok()
-        .and_then(|out| parse_version(&String::from_utf8_lossy(&out.stdout)));
-    match found {
-        Some(v) if v >= MIN_LOGIN_VERSION => Ok(crate::login::LoginCommand {
-            program,
-            args: vec!["login"],
-            env: Vec::new(),
-        }),
-        _ => bail!(tr!(
-            "agy zu alt für die Anmeldung – bitte agy aktualisieren (mindestens 1.5.28)",
-            "agy too old for sign-in – please update agy (at least 1.5.28)"
-        )),
+    // First installation that is new enough. This runs on a background thread
+    // (see app.rs), so blocking on the async version check is fine; `run` has
+    // the same timeout and hidden console window as polling.
+    for program in programs {
+        let new_enough = tauri::async_runtime::block_on(run(&program, &["--version"]))
+            .ok()
+            .and_then(|out| version_at_least(&out, MIN_LOGIN_VERSION))
+            .unwrap_or(false);
+        if new_enough {
+            return Ok(crate::login::LoginCommand {
+                program,
+                args: vec!["login"],
+                env: Vec::new(),
+            });
+        }
     }
+    bail!(tr!(
+        "agy zu alt für die Anmeldung – bitte agy aktualisieren (mindestens 1.5.28)",
+        "agy too old for sign-in – please update agy (at least 1.5.28)"
+    ))
 }
 
-/// Mögliche agy-Programme: erst alle Ordner im PATH, dann der Standard-Installationsordner.
-/// Immer absolute Pfade, damit nicht später ein anderes "agy" gestartet wird.
+/// Candidate agy executables: first the default install directory, then all
+/// folders in PATH. Only absolute paths to local .exe files, so a different
+/// "agy" cannot be launched later.
 fn candidates() -> Vec<PathBuf> {
-    // Standard-Installationsordner zuerst, dann PATH; nur lokale .exe-Dateien.
     let mut list: Vec<PathBuf> = dirs::data_local_dir()
         .map(|local| local.join("agy").join("bin").join("agy.exe"))
         .into_iter()
@@ -237,17 +260,24 @@ fn candidates() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Erstes gefundenes agy mit ausreichender Version.
+/// First agy binary found with a sufficient version.
+/// An outdated first installation does not hide a newer one later in the list.
 async fn find_checked_binary() -> Result<CheckedAgy> {
-    let mut last_error = None;
+    let mut last_error: Option<anyhow::Error> = None;
     for path in candidates() {
         match run(&path, &["--version"]).await {
             Ok(out) => {
-                let version = parse_version(&out).with_context(|| {
-                    tr!("agy-Version nicht lesbar", "Could not read agy version")
-                })?;
-                if version < MIN_VERSION {
-                    bail!(tr!(
+                let Some(version) = parse_version(&out) else {
+                    last_error = Some(anyhow::anyhow!(tr!(
+                        "agy-Version nicht lesbar",
+                        "Could not read agy version"
+                    )));
+                    continue;
+                };
+                // A pre-release of exactly the minimum version ("1.1.11-rc.1")
+                // may predate the fix, so it counts as too old.
+                if version_at_least(&out, MIN_VERSION) != Some(true) {
+                    last_error = Some(anyhow::anyhow!(tr!(
                         "agy {}.{}.{} ist zu alt (mindestens {}.{}.{} nötig, sonst würde /usage Kontingent verbrauchen)",
                         "agy {}.{}.{} is too old (at least {}.{}.{} required, otherwise /usage would consume quota)",
                         version.0,
@@ -256,39 +286,38 @@ async fn find_checked_binary() -> Result<CheckedAgy> {
                         MIN_VERSION.0,
                         MIN_VERSION.1,
                         MIN_VERSION.2
-                    ));
+                    )));
+                    continue;
                 }
                 let modified = modified_time(&path);
                 return Ok(CheckedAgy { path, modified });
             }
-            Err(err) => last_error = Some(err),
+            Err(err) => last_error = Some(err.into()),
         }
     }
     match last_error {
-        Some(err) => {
-            Err(anyhow::Error::from(err).context(tr!("agy nicht nutzbar", "agy cannot be used")))
-        }
-        // Nicht installiert ist kein Fehler, sondern "nicht eingerichtet": Die Karte
-        // bleibt aus dem Hauptpanel draußen (wichtig für alle ohne Antigravity).
+        Some(err) => Err(err.context(tr!("agy nicht nutzbar", "agy cannot be used"))),
+        // Not installed is not an error, just "not configured": the card stays
+        // out of the main panel (important for anyone without Antigravity).
         None => {
             Err(super::NotConfigured(trs!("agy nicht installiert", "agy not installed")).into())
         }
     }
 }
 
-/// Startet agy ohne Konsolenfenster und gibt stdout zurück.
-/// stderr wird bewusst verworfen: Es könnte beliebige (auch geheime) Inhalte enthalten.
+/// Runs agy without a console window and returns stdout.
+/// stderr is intentionally discarded: it could contain arbitrary (even secret) content.
 async fn run(program: &Path, args: &[&str]) -> std::result::Result<String, RunError> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        // Wird das Future abgebrochen (Timeout), beendet tokio den Prozess.
+        // If the future is cancelled (timeout), tokio terminates the process.
         .kill_on_drop(true);
     #[cfg(windows)]
     {
-        // CREATE_NO_WINDOW: sonst blitzt bei jeder Abfrage ein Konsolenfenster auf.
+        // CREATE_NO_WINDOW: otherwise a console window flashes on every query.
         cmd.creation_flags(0x0800_0000);
     }
 
@@ -298,19 +327,38 @@ async fn run(program: &Path, args: &[&str]) -> std::result::Result<String, RunEr
         .map_err(|err| RunError::Spawn(err.kind()))?;
 
     if !output.status.success() {
-        return Err(RunError::Exit(output.status.code()));
+        return Err(RunError::Exit {
+            code: output.status.code(),
+            printed: !output.stdout.trim_ascii().is_empty(),
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// "1.6.1", "agy v1.6.1" oder "1.1.11-rc.1" -> (1, 6, 1) bzw. (1, 1, 11)
+/// Whether the version text names a pre-release ("1.1.11-rc.1", "1.2.0-beta").
+fn is_prerelease(text: &str) -> bool {
+    text.split_whitespace()
+        .map(|t| t.trim_start_matches('v'))
+        .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))
+        // "-" before any "+": "+build-5" is build metadata, not a pre-release.
+        .is_some_and(|t| t.split('+').next().unwrap_or(t).contains('-'))
+}
+
+/// Is the version printed by `agy --version` at least `min`? A pre-release of
+/// exactly `min` ("1.1.11-rc.1") may predate the release, so it does not count.
+fn version_at_least(text: &str, min: (u32, u32, u32)) -> Option<bool> {
+    let version = parse_version(text)?;
+    Some(version > min || (version == min && !is_prerelease(text)))
+}
+
+/// "1.6.1", "agy v1.6.1" or "1.1.11-rc.1" -> (1, 6, 1) or (1, 1, 11)
 fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    // Erstes Wort, das mit einer Ziffer beginnt und einen Punkt enthält.
+    // First word that starts with a digit and contains a dot.
     let token = text
         .split_whitespace()
         .map(|t| t.trim_start_matches('v'))
         .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))?;
-    // Pro Teil nur die führenden Ziffern lesen ("11-rc" -> 11).
+    // Read only the leading digits of each part ("11-rc" -> 11).
     let number = |part: &str| -> Option<u32> {
         let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse().ok()
@@ -324,8 +372,8 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 // ---------------------------------------------------------------------------
-// JSON-Format von `agy -p /usage --output-format json` (Stand agy 1.6.1).
-// serde ignoriert unbekannte Felder; fehlende optionale Felder werden `None`.
+// JSON format of `agy -p /usage --output-format json` (as of agy 1.6.1).
+// serde ignores unknown fields; missing optional fields become `None`.
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -355,12 +403,12 @@ struct AgyBucket {
     name: String,
     window: Option<String>,
     remaining_fraction: Option<f64>,
-    /// ISO-8601-Text oder (Fallback) Epoch-Sekunden, deshalb erst mal "beliebiger JSON-Wert".
+    /// ISO-8601 text or (fallback) epoch seconds, so accept an arbitrary JSON value first.
     reset_time: Option<serde_json::Value>,
 }
 
-/// Größter Token-Zähler im `usage`-Objekt (alle Zahlenfelder, egal wie sie heißen).
-/// Irgendein Wert > 0 heißt: Ein Modell wurde aufgerufen.
+/// Largest token counter in the `usage` object (all numeric fields, regardless of name).
+/// Any value > 0 means a model was called.
 fn spent_tokens(value: &serde_json::Value) -> u64 {
     value
         .get("usage")
@@ -376,13 +424,13 @@ fn spent_tokens(value: &serde_json::Value) -> u64 {
 }
 
 fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
-    // Sicherheitshalber alles vor dem ersten `{` ignorieren (z. B. Warnhinweise).
+    // Ignore anything before the first `{` just in case (e.g. warning messages).
     let json = &stdout[stdout
         .find('{')
         .with_context(|| tr!("keine JSON-Ausgabe von agy", "No JSON output from agy"))?..];
-    // Erst als freies JSON lesen, damit die Verbrauchszähler auch dann geprüft
-    // werden, wenn der Rest der Antwort ein unerwartetes Format hat.
-    // Die innere serde-Meldung verwerfen wir (sie könnte agy-Ausgaben zitieren).
+    // Parse as untyped JSON first so usage counters are still checked even if
+    // the rest of the response has an unexpected format.
+    // Discard the inner serde message (it might quote agy output).
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| {
         anyhow::anyhow!(tr!(
             "agy-Ausgabe ist kein gültiges JSON",
@@ -409,7 +457,7 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
             "agy response has an unexpected format"
         ))
     })?;
-    // Ohne `command` hat agy vermutlich frei geantwortet statt den Befehl auszuführen.
+    // Without `command`, agy probably answered in free text instead of running the command.
     let Some(command) = out.command else {
         return Err(QuotaSpent(tr!(
             "agy hat keine Kontingentdaten, sondern eine Textantwort geliefert – Abfragen gestoppt",
@@ -435,7 +483,11 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
                 let window = UsageWindow {
                     group: Some(group_name.clone()),
                     label,
-                    remaining_fraction: b.remaining_fraction.map(|f| f.clamp(0.0, 1.0)),
+                    // Negative or NaN fractions are invalid: "unknown", not "exhausted".
+                    remaining_fraction: b
+                        .remaining_fraction
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.min(1.0)),
                     resets_at: b.reset_time.as_ref().and_then(parse_reset),
                     detail: None,
                     collapsed,
@@ -443,7 +495,7 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
                 (rank, window)
             })
             .collect();
-        // 5-Stunden-Fenster vor dem Wochenfenster anzeigen.
+        // Display the 5-hour window before the weekly window.
         group_windows.sort_by_key(|(rank, _)| *rank);
         windows.extend(group_windows.into_iter().map(|(_, w)| w));
     }
@@ -461,11 +513,11 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
     })
 }
 
-/// Anzeigename einer agy-Gruppe und ob sie im Panel eingeklappt startet.
+/// Display name of an agy group and whether it starts collapsed in the panel.
 ///
-/// Die Gruppe "Claude and GPT models" ist Antigravitys eigenes Kontingent für
-/// Fremdmodelle innerhalb von Antigravity – nicht das Claude-Abo bei Anthropic.
-/// Deshalb ein eindeutiger Name und standardmäßig eingeklappt.
+/// The "Claude and GPT models" group is Antigravity's own quota for third-party
+/// models inside Antigravity -- not an Anthropic Claude subscription.
+/// Therefore use a clear name and collapse it by default.
 fn group_display(name: &str) -> (String, bool) {
     let lower = name.to_lowercase();
     if lower.contains("claude") || lower.contains("gpt") {
@@ -478,11 +530,13 @@ fn group_display(name: &str) -> (String, bool) {
             true,
         )
     } else {
-        (name.to_string(), false)
+        let name = super::common::safe_label(name)
+            .unwrap_or_else(|| trs!("Weitere Modelle", "Other models").to_string());
+        (name, false)
     }
 }
 
-/// Sortierschlüssel und deutscher Name für ein Fenster.
+/// Sort key and localized name for a window.
 fn window_label(window: Option<&str>, name: &str) -> (u8, String) {
     match window {
         Some("5h") => (0, trs!("5 Stunden", "5 hours").to_string()),
@@ -491,17 +545,17 @@ fn window_label(window: Option<&str>, name: &str) -> (u8, String) {
             let short = name
                 .trim_end_matches(" Remaining")
                 .trim_end_matches(" Limit");
-            (2, short.to_string())
+            let label = super::common::safe_label(short)
+                .unwrap_or_else(|| trs!("Kontingent", "Quota").to_string());
+            (2, label)
         }
     }
 }
 
 fn parse_reset(value: &serde_json::Value) -> Option<DateTime<Utc>> {
     match value {
-        serde_json::Value::String(s) if !s.is_empty() => DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|d| d.with_timezone(&Utc)),
-        serde_json::Value::Number(n) => Utc.timestamp_opt(n.as_i64()?, 0).single(),
+        serde_json::Value::String(s) if !s.is_empty() => super::common::parse_time(s),
+        serde_json::Value::Number(n) => super::common::from_secs(n.as_i64()?),
         _ => None,
     }
 }
@@ -510,7 +564,7 @@ fn parse_reset(value: &serde_json::Value) -> Option<DateTime<Utc>> {
 mod tests {
     use super::*;
 
-    /// Aufbau wie die Antwort von agy 1.6.1, Werte und Zeiten erfunden.
+    /// Structure matches agy 1.6.1 output; values and timestamps are fabricated.
     const SAMPLE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"...","duration_seconds":0,"num_turns":0,
       "usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},
       "command":{"name":"usage","data":{"groups":[
@@ -532,11 +586,11 @@ mod tests {
         assert!((first.remaining_fraction.unwrap() - 0.83).abs() < 0.01);
         assert!(first.resets_at.is_some());
 
-        // Ohne remaining_fraction: unbekannt, nicht 0.
+        // Without remaining_fraction: unknown, not 0.
         let unknown = &usage.windows[2];
         assert_eq!(unknown.label, "5 Stunden");
         assert_eq!(unknown.remaining_fraction, None);
-        // Fremdmodell-Gruppe: umbenannt und eingeklappt; Gemini bleibt offen.
+        // Third-party model group: renamed and collapsed; Gemini stays expanded.
         assert_eq!(
             unknown.group.as_deref(),
             Some("Claude & GPT (über Antigravity)")
@@ -555,23 +609,23 @@ mod tests {
         let err = parse_usage(spent).unwrap_err();
         assert!(err.is::<QuotaSpent>());
 
-        // Nur input_tokens gemeldet, total fehlt: trotzdem erkennen.
+        // Only input_tokens reported, total missing: still detect it.
         let spent = r#"{"num_turns":0,"usage":{"input_tokens":50}}"#;
         assert!(parse_usage(spent).unwrap_err().is::<QuotaSpent>());
 
-        // Weder Zähler noch command: Textantwort, ebenfalls Sicherung auslösen.
+        // Neither counters nor command: prose response, also trip the breaker.
         let prose = r#"{"response":"Die Nutzung ist ..."}"#;
         assert!(parse_usage(prose).unwrap_err().is::<QuotaSpent>());
     }
 
     #[test]
     fn counters_checked_even_if_format_is_unexpected() {
-        // `command.data` fehlt, aber Tokens wurden verbraucht.
-        // Früher scheiterte das Parsen vorher und der Verbrauch blieb unbemerkt.
+        // `command.data` is missing, but tokens were spent.
+        // Previously parsing failed earlier and the consumption went unnoticed.
         let odd = r#"{"num_turns":1,"usage":{"total_tokens":500},"command":{"name":"chat"}}"#;
         assert!(parse_usage(odd).unwrap_err().is::<QuotaSpent>());
 
-        // Unbekannter Zählername zählt auch.
+        // Unknown counter name counts too.
         let odd =
             r#"{"usage":{"reasoning_tokens":7},"command":{"name":"usage","data":{"groups":[]}}}"#;
         assert!(parse_usage(odd).unwrap_err().is::<QuotaSpent>());
@@ -593,6 +647,12 @@ mod tests {
         assert_eq!(parse_version("agy 2.0"), Some((2, 0, 0)));
         assert_eq!(parse_version("kaputt"), None);
         assert_eq!(parse_version("1.1.11-rc.1"), Some((1, 1, 11)));
+        // Pre-release of exactly the minimum is too old, build metadata is fine.
+        assert_eq!(version_at_least("1.1.11-rc.1", (1, 1, 11)), Some(false));
+        assert_eq!(version_at_least("1.1.11", (1, 1, 11)), Some(true));
+        assert_eq!(version_at_least("1.1.11+build-5", (1, 1, 11)), Some(true));
+        assert_eq!(version_at_least("1.6.1-beta", (1, 1, 11)), Some(true));
+        assert_eq!(version_at_least("1.0.9", (1, 1, 11)), Some(false));
         assert_eq!(parse_version("agy (2026) 1.6.1"), Some((1, 6, 1)));
         assert!(parse_version("1.1.10").unwrap() < MIN_VERSION);
     }

@@ -1,9 +1,9 @@
-# Erzeugt die animierten SVG-Grafiken für die README:
-#   docs/banner.svg     Titelbild: Illustration (docs/art/hero-raw.png), Name, sich füllende Balken
-#   docs/providers.svg  alle Anbieter-Symbole in Markenfarbe (Symbole aus ui/index.html)
-# GitHub zeigt SVG-Animationen (CSS) in Bildern an. Externe Dateien dürfen SVGs dort
-# nicht nachladen, deshalb ist die Illustration als Base64 eingebettet.
-# Aufruf aus dem Projektordner:  pwsh tools/readme/make-svgs.ps1
+# Generates the animated SVG graphics for the README:
+#   docs/banner.svg     hero banner: illustration (docs/art/hero-raw.png), title, animated bars
+#   docs/providers.svg  all provider icons in brand colors (symbols from ui/index.html)
+# GitHub renders CSS animations inside SVG images. SVGs cannot load external files
+# there, so the illustration is embedded as Base64.
+# Run from the project root:  pwsh tools/readme/make-svgs.ps1
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -11,7 +11,7 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $docs = Join-Path $root 'docs'
 $font = "'Segoe UI Variable Display','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif"
 
-# --- Illustration verkleinern und als JPEG einbetten ---------------------------------
+# --- Resize illustration and embed as JPEG -------------------------------------------
 $hero = [System.Drawing.Image]::FromFile((Join-Path $docs 'art/hero-raw.png'))
 $bmp = New-Object System.Drawing.Bitmap 1200, 400
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -79,7 +79,7 @@ $barSvg
 "@
 Set-Content (Join-Path $docs 'banner.svg') $banner -Encoding utf8NoBOM
 
-# --- Anbieter-Übersicht ------------------------------------------------------------------
+# --- Provider overview -------------------------------------------------------------------
 $html = Get-Content (Join-Path $root 'ui/index.html') -Raw
 function Get-Symbol([string]$id) {
     $m = [regex]::Match($html, "<symbol id=`"icon-$id`"[^>]*>(.*?)</symbol>", 'Singleline')
@@ -100,7 +100,7 @@ $tiles = for ($i = 0; $i -lt $providers.Count; $i++) {
     $icon = if ($inner) {
         "<svg x='$($x + 40)' y='$($y + 22)' width='48' height='48' viewBox='0 0 24 24' style='color:$color'>$inner</svg>"
     } else {
-        # Hugging Face hat im Panel ein Emoji statt eines Symbols.
+        # Hugging Face uses an emoji in the panel instead of an SVG symbol.
         "<text x='$($x + 64)' y='$($y + 62)' text-anchor='middle' font-size='40'>🤗</text>"
     }
     $delay = [math]::Round(0.06 * $i, 2)
