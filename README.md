@@ -71,6 +71,12 @@
    The installer is not code-signed, so Windows SmartScreen may warn you: *More info → Run anyway*. The SHA-256 checksum is listed with each release.
 3. ManaTray starts in the tray. Left-click the icon for the panel; the slider button opens the settings. Right-click for the menu (refresh, open configuration, start with Windows, quit).
 
+Alternatively, once the package is available in the Windows package manager (no browser download warning):
+
+```powershell
+winget install flAMeDev96.ManaTray
+```
+
 Requirements: Windows 10 or 11 with WebView2 (preinstalled on current Windows).
 
 ## Setup
@@ -138,6 +144,10 @@ manatray --version / --help
   - in *Credential Manager → Windows Credentials → Generic Credentials* remove the entries ending in `.ManaTray`.
 
 **Note on Claude:** ManaTray reads the existing Claude Code login (or a `sessionKey` you paste yourself) to query your usage. Anthropic's terms restrict how third-party software may use claude.ai logins. ManaTray never offers its own Claude login and never sends requests to Claude models, but please decide for yourself whether you want to use this provider.
+
+## Code signing policy
+
+Release installers are going to be signed via SignPath. See the [Code signing policy](CODE_SIGNING.md) for what is signed, the team roles and the privacy policy. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application pending).
 
 ## Building from source
 

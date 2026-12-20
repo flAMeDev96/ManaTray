@@ -14,6 +14,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write # nur dieser Job darf den Release-Entwurf anlegen
+      actions: read # SignPath liest das hochgeladene Artefakt
     env:
       # Tag nie direkt in ein Skript einsetzen (Befehls-Einschleusung über den
       # Tag-Namen), sondern als Umgebungsvariable lesen und prüfen.
@@ -53,16 +54,51 @@ jobs:
         # Gleiches Skript wie lokal: entfernt Build-Pfade aus dem Programm.
         run: .\tools\build-release.ps1
 
+      # --- Signieren über SignPath (kostenlos für Open-Source-Projekte) -----------------
+      # Läuft nur, wenn es eingerichtet ist: Repository-Variablen SIGNPATH_ORGANIZATION_ID,
+      # SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG und das Secret SIGNPATH_API_TOKEN.
+      # Jede Signatur wird in SignPath von Hand freigegeben (siehe CODE_SIGNING.md).
+      - name: Installer für die Signatur hochladen
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-unsigned
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Installer signieren (SignPath, manuelle Freigabe)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # Zeit für die Freigabe von Hand (4 Stunden).
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: target/release/bundle/signed
+
       - name: Release-Entwurf anlegen
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $installers = @(Get-ChildItem target\release\bundle\nsis\*-setup.exe)
-          if ($installers.Count -ne 1) { throw "Erwartet genau einen Installer, gefunden: $($installers.Count)" }
+          # Signierter Installer, falls vorhanden, sonst der unsignierte.
+          $dir = if (Test-Path target\release\bundle\signed) { 'target\release\bundle\signed' } else { 'target\release\bundle\nsis' }
+          $installers = @(Get-ChildItem "$dir\*-setup.exe" -Recurse)
+          if ($installers.Count -ne 1) { throw "Erwartet genau einen Installer in $dir, gefunden: $($installers.Count)" }
           $installer = $installers[0]
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
+          $signed = if ($dir -like '*signed') { 'Signed via SignPath.' } else { 'Not code-signed yet.' }
+          $notes = @(
+            "SHA-256 ($($installer.Name)): $hash",
+            '',
+            "$signed See the [Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/main/CODE_SIGNING.md)."
+          ) -join "`n"
           gh release create $env:TAG_NAME $installer.FullName --verify-tag --draft `
             --repo $env:GITHUB_REPOSITORY `
             --title "ManaTray $env:TAG_NAME" `
-            --notes "SHA-256 ($($installer.Name)): $hash"
+            --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create fehlgeschlagen" }
