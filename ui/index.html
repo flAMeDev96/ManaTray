@@ -88,12 +88,22 @@
     </symbol>
   </svg>
 
-  <header>
+  <!-- Titelzeile: Hier lässt sich das Panel ziehen (main.js meldet den Start an Rust,
+       nicht an den Knöpfen). Danach bleibt es als Widget an der Stelle. -->
+  <header id="titlebar">
     <div>
       <h1 id="view-title">ManaTray</h1>
       <p id="interval" class="muted"></p>
     </div>
     <div class="header-buttons">
+      <!-- Stecknadel: angeheftet = Widget (bleibt offen, Position gemerkt), sonst Flyout. -->
+      <button id="pin-toggle" class="icon-button" type="button"
+              aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+          <path d="M9 3h6l-1 5 3 3v2H7v-2l3-3-1-5ZM12 13v8" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <!-- Wechselt zwischen Hauptansicht und Einstellungen. -->
       <button id="settings-toggle" class="icon-button" type="button"
               data-i18n-label="settings" aria-pressed="false">

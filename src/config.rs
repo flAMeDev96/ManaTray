@@ -362,9 +362,12 @@ pub fn save_language(setting: &str) -> Result<()> {
 /// Schreibt erst in eine Nachbardatei und ersetzt dann das Original in einem
 /// Schritt. Bricht etwas ab (Absturz, voller Datenträger), bleibt die alte Datei
 /// vollständig – statt einer halb geschriebenen.
-fn write_atomic(path: &std::path::Path, content: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &std::path::Path, content: &str) -> Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("toml.tmp");
+    // Temp-Datei neben dem Ziel: "<name>.tmp" (z. B. "config.toml.tmp", "panel.json.tmp").
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(content.as_bytes())?;
     // `sync_all`: wirklich auf die Platte schreiben, bevor wir umbenennen.

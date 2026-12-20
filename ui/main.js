@@ -159,6 +159,43 @@ function showSettings(show) {
 
 settingsToggle.addEventListener("click", () => showSettings(settingsView.hidden));
 
+// ---------------------------------------------------------------------------
+// Stecknadel: Widget (angeheftet, frei platziert) oder Flyout am Tray.
+// Verschieben an der Titelzeile heftet automatisch an (Rust meldet "panel-pinned").
+// ---------------------------------------------------------------------------
+
+const pinToggle = document.getElementById("pin-toggle");
+let pinned = false;
+let pinKnown = false; // schon eine Meldung von Rust da? Dann zählt die Startabfrage nicht mehr.
+
+/** Stecknadel-Knopf beschriften (auch nach einem Sprachwechsel). */
+function updatePinLabel() {
+  const text = t(pinned ? "pin.on" : "pin.off");
+  pinToggle.setAttribute("aria-pressed", String(pinned));
+  pinToggle.title = text;
+  pinToggle.setAttribute("aria-label", text);
+}
+
+function showPinned(value) {
+  pinned = Boolean(value);
+  pinKnown = true;
+  updatePinLabel();
+}
+
+pinToggle.addEventListener("click", () => invoke("set_pinned", { pinned: !pinned }));
+listen("panel-pinned", (event) => showPinned(event.payload));
+invoke("get_pinned").then((value) => {
+  if (!pinKnown) showPinned(value);
+});
+
+// Ziehen an der Titelzeile (nicht an den Knöpfen): Rust startet das Verschieben.
+// Danach bleibt das Panel als Widget an der neuen Stelle.
+document.getElementById("titlebar").addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  e.preventDefault(); // keinen Text markieren
+  invoke("start_drag");
+});
+
 // Im Hauptpanel: alles außer "sicher nicht eingerichtet" (configured === false).
 // Vor der ersten Abfrage (null) zeigen wir die Karte mit "Wird geladen …".
 function isShownInMain(p) {
@@ -188,7 +225,9 @@ function renderProviderList() {
         moveButton(p, -1, index === 0),
         moveButton(p, +1, index === sorted.length - 1),
       );
-      row.append(icon, el("span", "name", p.display_name), el("span", `state state-${cls}`, text));
+      const stateEl = el("span", `state state-${cls}`, text);
+      stateEl.title = text; // voller Text, falls gekürzt
+      row.append(icon, el("span", "name", p.display_name), stateEl);
       if (p.login && (cls === "missing" || cls === "error" || isLoginRunning(p.id) || loginStates.has(p.id))) {
         row.append(loginControl(p, cls === "error"));
       }
@@ -631,6 +670,7 @@ function applySnapshotSettings() {
   }
   if (window.manaI18n.setLang(snapshot.lang)) {
     makeFormats();
+    updatePinLabel();
     if (!settingsView.hidden) viewTitle.textContent = t("settings");
     // "gespeichert / nichts gespeichert" neu abfragen, damit es in der neuen Sprache steht.
     statusChecked.clear();

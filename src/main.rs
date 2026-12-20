@@ -12,6 +12,7 @@ mod config;
 mod login;
 mod look;
 mod model;
+mod placement;
 mod providers;
 mod secrets;
 mod state;

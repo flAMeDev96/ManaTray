@@ -1,19 +1,51 @@
-# ManaTray
+<p align="center">
+  <img src="docs/banner.svg" alt="ManaTray – your AI quota at a glance, right in the Windows tray" width="100%">
+</p>
 
-A small Windows tray app that shows how much of your AI subscriptions' quota is left – remaining percent and a reset countdown for each window (5 hours, week, month …), where the provider reports them.
+<p align="center">
+  <a href="https://github.com/flAMeDev96/ManaTray/releases"><img alt="Release" src="https://img.shields.io/github/v/release/flAMeDev96/ManaTray?include_prereleases&label=release&color=35d6ee"></a>
+  <a href="https://github.com/flAMeDev96/ManaTray/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/flAMeDev96/ManaTray/ci.yml?branch=main&label=CI"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
+  <img alt="Built with Tauri and Rust" src="https://img.shields.io/badge/built%20with-Tauri%20%2B%20Rust-b7410e">
+  <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-6e57d2"></a>
+</p>
 
-*Deutsch weiter unten.*
+<p align="center">
+  <b>How much is left of your Claude, ChatGPT, Gemini … quota – and when does it reset?</b><br>
+  ManaTray answers that with one glance at the tray. <i>Deutsch weiter unten.</i>
+</p>
 
-- **Tray icon:** a pie chart of the lowest remaining value of the card at the top of your list (green, yellow below 20 %, red below 10 %, gray if unknown or outdated).
-- **Panel:** one card per provider with bars, remaining percent, reset countdown and last update. Cards can be reordered by drag and drop.
-- **Looks like Windows 11:** follows your taskbar color (or forced light/dark), translucent background when Windows transparency effects are on, your accent color for highlights.
-- **German and English**, following the Windows language or chosen in the settings.
-- **One-click sign-in** where possible (the provider's official CLI login or a link to the page where you create a key).
-- **No prompts:** ManaTray only queries usage information. It never sends requests to AI models.
+<p align="center">
+  <img src="docs/screenshots/panel-tour.gif" alt="ManaTray panel: dark, taskbar color, light and settings" width="320">
+</p>
+
+## Features
+
+- 🧪 **Tray icon** – a pie chart of the card at the top of your list: green, yellow below 20 %, red below 10 %, gray if unknown.
+- 📊 **Panel** – one card per provider: bars, remaining percent, reset countdown, last update. Reorder by drag and drop.
+- 📌 **Flyout or widget** – opens at the tray like a Windows flyout. Drag it by its title bar anywhere – even onto another monitor – and it stays open there and comes back to the same spot on the next start.
+- 🎨 **Looks like Windows 11** – takes the color of your taskbar (or forced light/dark), translucent acrylic background, your accent color for highlights.
+- 🌍 **German and English**, following Windows or chosen in the settings.
+- 🔑 **One-click sign-in** – starts the provider's official CLI login, or opens the page where you create the key (GitHub and Hugging Face pre-filled).
+- 🔒 **Read-only** – only queries usage information. No prompts, no telemetry, keys stay in the Windows Credential Manager.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/panel-dark-de.png" width="230" alt="Dark"><br><sub>Dark (German)</sub></td>
+    <td align="center"><img src="docs/screenshots/panel-taskbar-de.png" width="230" alt="Taskbar color"><br><sub>Taskbar color</sub></td>
+    <td align="center"><img src="docs/screenshots/panel-light-en.png" width="230" alt="Light"><br><sub>Light (English)</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots show sample data.</sub>
 
 > ManaTray is an unofficial open-source project and is not affiliated with Anthropic, Google, OpenAI, GitHub, Hugging Face or any other provider shown. Names and trademarks belong to their owners. Several of the interfaces used are unofficial and may change or stop working at any time.
 
 ## Supported providers
+
+<p align="center">
+  <img src="docs/providers.svg" alt="Claude, ChatGPT, Antigravity, Hugging Face, Copilot, Magnific, z.ai, MiniMax, Kimi Code, Mistral, ElevenLabs, DeepL" width="100%">
+</p>
 
 | Provider | What is shown | Sign-in | Status |
 |---|---|---|---|
@@ -48,6 +80,10 @@ Open **Settings → Sign-ins**.
 - **Claude, ChatGPT, Antigravity:** ManaTray uses the sign-in of the official CLI (Claude Code, Codex CLI, `agy`). If you are not signed in, the *Sign in* button in the provider's row (or in its error message) starts the CLI's own login in a console window and your browser opens.
   Claude Code's access token is short-lived (a few hours) and is renewed by Claude Code whenever you use it. ManaTray never renews it itself, so after a longer break you may need to click *Sign in again*.
 - **All other providers:** click the provider's row, then *Open key page* (GitHub and Hugging Face: *Create token (pre-filled)*), create a key there and paste it into the field. Keys are stored in the Windows Credential Manager, never in a file.
+
+### Flyout and widget
+
+By default the panel opens at the tray and closes when you click elsewhere. **Drag it by its title bar** to turn it into a widget: it stays open where you put it – also on another monitor – and reappears there after a restart. The **pin** button switches back and forth. If the monitor is gone later (e.g. laptop without dock), the panel opens at the tray again. The position is stored in `%APPDATA%\ManaTray\panel.json`.
 
 ### Configuration
 
@@ -98,7 +134,7 @@ manatray --version / --help
 - ManaTray only sends **read requests** to the providers' usage, account and subscription endpoints it needs for the display. It sends no prompts, collects no telemetry and talks to no other servers. Whether a usage query is free of charge is documented by most providers; for ElevenLabs it is not explicitly documented.
 - Uninstalling keeps some data. To remove everything:
   - turn off *Start with Windows* in the tray menu **before** uninstalling (otherwise remove the `ManaTray` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`),
-  - delete `%APPDATA%\ManaTray` (configuration) and `%LOCALAPPDATA%\io.github.flamedev96.manatray` (panel data),
+  - delete `%APPDATA%\ManaTray` (configuration, panel position) and `%LOCALAPPDATA%\io.github.flamedev96.manatray` (panel data),
   - in *Credential Manager → Windows Credentials → Generic Credentials* remove the entries ending in `.ManaTray`.
 
 **Note on Claude:** ManaTray reads the existing Claude Code login (or a `sessionKey` you paste yourself) to query your usage. Anthropic's terms restrict how third-party software may use claude.ai logins. ManaTray never offers its own Claude login and never sends requests to Claude models, but please decide for yourself whether you want to use this provider.
@@ -117,11 +153,13 @@ cargo run -- --show                  # development build with the panel open
 
 Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. GitHub Actions runs them on every push and builds the installer for version tags (`v*`) as a draft release.
 
+The README images are generated: `tools/readme/make-readme-images.ps1` (screenshots of the real panel with sample data), `tools/readme/make-tour-gif.py` (animation, needs Pillow), `tools/readme/make-svgs.ps1` (banner and provider overview). Installer images: `tools/make-installer-images.ps1`.
+
 ## Credits
 
 - Built with [Tauri](https://tauri.app/) and Rust.
 - Several usage endpoints were first documented by [CodexBar](https://github.com/steipete/CodexBar) (MIT); no code was copied.
-- Developed with the help of AI coding assistants.
+- Illustrations generated with Google Gemini; developed with the help of AI coding assistants.
 
 ## License
 
@@ -132,6 +170,8 @@ GPL-3.0-or-later, see [LICENSE](LICENSE).
 ## Deutsch
 
 ManaTray zeigt im Windows-Infobereich, wie viel Kontingent deiner KI-Abos noch übrig ist: Restprozent und Countdown bis zum Reset je Fenster (5 Stunden, Woche, Monat …), soweit der Anbieter sie meldet. Das Tray-Icon ist ein Kreisdiagramm der obersten Karte, das Panel zeigt alle Anbieter. Oberfläche auf Deutsch oder Englisch, Optik passend zu Windows 11 (Farbe der Taskleiste, Akzentfarbe, durchscheinender Hintergrund).
+
+**Flyout oder Widget:** Das Panel öffnet sich am Tray. Zieht man es an der Titelzeile woanders hin – auch auf einen anderen Bildschirm –, bleibt es dort offen und erscheint beim nächsten Start wieder an derselben Stelle. Die Stecknadel schaltet zurück.
 
 **Installation:** Installer von der [Releases](https://github.com/flAMeDev96/ManaTray/releases)-Seite herunterladen und ausführen (pro Benutzer, ohne Adminrechte). Der Installer ist nicht signiert; warnt Windows SmartScreen, auf *Weitere Informationen → Trotzdem ausführen* klicken.
 

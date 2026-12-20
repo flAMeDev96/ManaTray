@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 324" width="936" height="324" role="img" aria-label="Supported providers">
+  <defs>
+    <linearGradient id="gemini-gradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4285F4"/><stop offset="0.55" stop-color="#9B72CB"/><stop offset="1" stop-color="#D96570"/></linearGradient>
+  </defs>
+  <style>
+    .name { font-family: 'Segoe UI Variable Display','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif; font-size: 15px; font-weight: 600; fill: #8b95a7; }
+    .tile { opacity: 0; animation: pop 0.5s cubic-bezier(.2,.8,.2,1) forwards; transform-box: fill-box; transform-origin: center; }
+    @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(0.96); } to { opacity: 1; transform: none; } }
+    @media (prefers-reduced-motion: reduce) { .tile { animation: none; opacity: 1; } }
+  </style>
+  <g class="tile" style="animation-delay:0s">
+    <rect x="24" y="24" width="128" height="128" rx="22" fill="#d97757" fill-opacity="0.13" stroke="#d97757" stroke-opacity="0.35"/>
+    <svg x='64' y='46' width='48' height='48' viewBox='0 0 24 24' style='color:#d97757'><path d="M12.32 9.42L13.27 1.68M13.56 9.92L16.93 5.45M14.39 10.98L21.57 7.94M14.58 12.32L20.14 13.00M14.08 13.56L20.31 18.26M13.02 14.39L15.20 19.55M11.68 14.58L10.73 22.32M10.44 14.08L7.07 18.55M9.61 13.02L2.43 16.06M9.42 11.68L3.86 11.00M9.92 10.44L3.69 5.74M10.98 9.61L8.80 4.45"
+            fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    <text x="88" y="128" text-anchor="middle" class="name">Claude</text>
+  </g>
+  <g class="tile" style="animation-delay:0.06s">
+    <rect x="176" y="24" width="128" height="128" rx="22" fill="#10a37f" fill-opacity="0.13" stroke="#10a37f" stroke-opacity="0.35"/>
+    <svg x='216' y='46' width='48' height='48' viewBox='0 0 24 24' style='color:#10a37f'><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(0 12 12)"/>
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(60 12 12)"/>
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(120 12 12)"/>
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(180 12 12)"/>
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(240 12 12)"/>
+        <rect x="12.9" y="2" width="5.8" height="10" rx="2.9" transform="rotate(300 12 12)"/>
+      </g></svg>
+    <text x="240" y="128" text-anchor="middle" class="name">ChatGPT</text>
+  </g>
+  <g class="tile" style="animation-delay:0.12s">
+    <rect x="328" y="24" width="128" height="128" rx="22" fill="#8f8cf0" fill-opacity="0.13" stroke="#8f8cf0" stroke-opacity="0.35"/>
+    <svg x='368' y='46' width='48' height='48' viewBox='0 0 24 24' style='color:#8f8cf0'><path d="M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z"
+            fill="url(#gemini-gradient)"/></svg>
+    <text x="392" y="128" text-anchor="middle" class="name">Antigravity</text>
+  </g>
+  <g class="tile" style="animation-delay:0.18s">
+    <rect x="480" y="24" width="128" height="128" rx="22" fill="#ffd21e" fill-opacity="0.13" stroke="#ffd21e" stroke-opacity="0.35"/>
+    <text x='544' y='86' text-anchor='middle' font-size='40'>🤗</text>
+    <text x="544" y="128" text-anchor="middle" class="name">Hugging Face</text>
+  </g>
+  <g class="tile" style="animation-delay:0.24s">
+    <rect x="632" y="24" width="128" height="128" rx="22" fill="#a371f7" fill-opacity="0.13" stroke="#a371f7" stroke-opacity="0.35"/>
+    <svg x='672' y='46' width='48' height='48' viewBox='0 0 24 24' style='color:#a371f7'><path fill="currentColor" fill-rule="evenodd" d="M2 10.5C2 6 6.2 3.5 12 3.5S22 6 22 10.5v3.8c0 3.3-2.5 5.7-5.8 5.7-1.8 0-3.1-.7-4.2-1.8-1.1 1.1-2.4 1.8-4.2 1.8C4.5 20 2 17.6 2 14.3ZM7 8.5h1a2.5 2.5 0 0 1 2.5 2.5v3A2.5 2.5 0 0 1 8 16.5H7A2.5 2.5 0 0 1 4.5 14v-3A2.5 2.5 0 0 1 7 8.5ZM16 8.5h1a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-2.5 2.5h-1a2.5 2.5 0 0 1-2.5-2.5v-3A2.5 2.5 0 0 1 16 8.5Z"/>
+      <rect x="6.5" y="10.8" width="2" height="3.4" rx="1" fill="currentColor"/>
+      <rect x="15.5" y="10.8" width="2" height="3.4" rx="1" fill="currentColor"/></svg>
+    <text x="696" y="128" text-anchor="middle" class="name">Copilot</text>
+  </g>
+  <g class="tile" style="animation-delay:0.3s">
+    <rect x="784" y="24" width="128" height="128" rx="22" fill="#c86bfa" fill-opacity="0.13" stroke="#c86bfa" stroke-opacity="0.35"/>
+    <svg x='824' y='46' width='48' height='48' viewBox='0 0 24 24' style='color:#c86bfa'><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="2.2"/>
+      <path d="M14.5 14.5L20.5 20.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M10 6.6l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9Z" fill="currentColor"/></svg>
+    <text x="848" y="128" text-anchor="middle" class="name">Magnific</text>
+  </g>
+  <g class="tile" style="animation-delay:0.36s">
+    <rect x="24" y="174" width="128" height="128" rx="22" fill="#5b8def" fill-opacity="0.13" stroke="#5b8def" stroke-opacity="0.35"/>
+    <svg x='64' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#5b8def'><path fill="currentColor" d="M5 4H22L19 8L9 16H22L19 20H2L5 16L15 8H2Z"/></svg>
+    <text x="88" y="278" text-anchor="middle" class="name">z.ai</text>
+  </g>
+  <g class="tile" style="animation-delay:0.42s">
+    <rect x="176" y="174" width="128" height="128" rx="22" fill="#f2456c" fill-opacity="0.13" stroke="#f2456c" stroke-opacity="0.35"/>
+    <svg x='216' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#f2456c'><path d="M2 17C5 17 4 5 7.5 5S9.5 16 12 16S13 5 16.5 5S19 17 22 17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <text x="240" y="278" text-anchor="middle" class="name">MiniMax</text>
+  </g>
+  <g class="tile" style="animation-delay:0.48s">
+    <rect x="328" y="174" width="128" height="128" rx="22" fill="#4fc3f7" fill-opacity="0.13" stroke="#4fc3f7" stroke-opacity="0.35"/>
+    <svg x='368' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#4fc3f7'><path d="M4.5 4.5v15M14 5L5 12l9 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M19.8 9.2A4 4 0 1 0 19.8 14.8A3.1 3.1 0 1 1 19.8 9.2Z" fill="currentColor"/></svg>
+    <text x="392" y="278" text-anchor="middle" class="name">Kimi Code</text>
+  </g>
+  <g class="tile" style="animation-delay:0.54s">
+    <rect x="480" y="174" width="128" height="128" rx="22" fill="#fa6a1f" fill-opacity="0.13" stroke="#fa6a1f" stroke-opacity="0.35"/>
+    <svg x='520' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#fa6a1f'><path fill="currentColor" d="M1.5 4.2h6v2h-6ZM16.5 4.2h6v2h-6ZM1.5 7.6h9v2h-9ZM13.5 7.6h9v2h-9ZM1.5 11h21v2h-21ZM1.5 14.4h6v2h-6ZM10.5 14.4h3v2h-3ZM16.5 14.4h6v2h-6ZM1.5 17.8h6v2h-6ZM16.5 17.8h6v2h-6Z"/></svg>
+    <text x="544" y="278" text-anchor="middle" class="name">Mistral</text>
+  </g>
+  <g class="tile" style="animation-delay:0.6s">
+    <rect x="632" y="174" width="128" height="128" rx="22" fill="#c9c9c9" fill-opacity="0.13" stroke="#c9c9c9" stroke-opacity="0.35"/>
+    <svg x='672' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#c9c9c9'><path fill="currentColor" d="M6 3H10.5V21H6ZM13.5 3H18V21H13.5Z"/></svg>
+    <text x="696" y="278" text-anchor="middle" class="name">ElevenLabs</text>
+  </g>
+  <g class="tile" style="animation-delay:0.66s">
+    <rect x="784" y="174" width="128" height="128" rx="22" fill="#3aa0e6" fill-opacity="0.13" stroke="#3aa0e6" stroke-opacity="0.35"/>
+    <svg x='824' y='196' width='48' height='48' viewBox='0 0 24 24' style='color:#3aa0e6'><path d="M6 4h12a3 3 0 0 1 3 3v7.5a3 3 0 0 1-3 3h-7.5L6 20.5v-3a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M8.5 8.5h7L12 13.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+      <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/>
+      <circle cx="15.5" cy="8.5" r="1.5" fill="currentColor"/>
+      <circle cx="12" cy="13.5" r="1.5" fill="currentColor"/></svg>
+    <text x="848" y="278" text-anchor="middle" class="name">DeepL</text>
+  </g>
+</svg>

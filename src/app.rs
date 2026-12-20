@@ -1,5 +1,6 @@
 //! Die Tauri-App: Tray-Icon, Panel-Fenster und Hintergrund-Aktualisierung.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::config;
 use crate::model::Snapshot;
+use crate::placement::{Area, Placement};
 use crate::providers;
 use crate::secrets::Secret;
 use crate::state::AppState;
@@ -33,7 +35,46 @@ struct PanelState {
     hidden_at: Mutex<Option<Instant>>,
     open_at_press: Mutex<bool>,
     /// Mit `--show`: Panel versteckt sich nicht bei Fokusverlust (Testmodus).
-    pinned: bool,
+    test_pinned: bool,
+    /// Widget-Position (frei verschoben, siehe placement.rs); `None` = Flyout am Tray.
+    placement: Mutex<Option<Placement>>,
+    /// Solange ein Ziehen an der Titelzeile läuft (vom Panel gestartet, siehe
+    /// `start_drag`), zählen Verschiebungen als Nutzerwunsch. Andere Verschiebungen
+    /// (Windows bei Skalierungs- oder Monitorwechsel) ändern nichts.
+    drag_until: Mutex<Option<Instant>>,
+    /// Zählt jede Änderung des Modus (anheften, lösen, Monitor fehlt). Ein verzögertes
+    /// Speichern schreibt nur, wenn sich der Zähler seitdem nicht geändert hat.
+    generation: AtomicU64,
+    /// Speichern nacheinander, nie gleichzeitig (eine Datei, ein Schreiber).
+    save_lock: Mutex<()>,
+    /// Ist ein verzögertes Speichern der Position schon unterwegs?
+    save_pending: AtomicBool,
+    /// Wann das Panel zuletzt den Fokus verloren hat (für den Tray-Klick im Widget-Modus).
+    blurred_at: Mutex<Option<Instant>>,
+}
+
+impl PanelState {
+    /// Bleibt das Panel offen, wenn man woanders hinklickt?
+    fn keep_open(&self) -> bool {
+        self.test_pinned || self.placement.lock().unwrap().is_some()
+    }
+
+    fn is_widget(&self) -> bool {
+        self.placement.lock().unwrap().is_some()
+    }
+
+    /// Modus ändern (anheften/lösen/Monitor fehlt): neuer Zähler, damit ein noch
+    /// wartendes Speichern den alten Stand nicht zurückschreibt.
+    fn set_mode(&self, placement: Option<Placement>) {
+        *self.placement.lock().unwrap() = placement;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Jetzt speichern (unter der Speichersperre).
+    fn persist(&self, placement: Option<Placement>) {
+        let _guard = self.save_lock.lock().unwrap();
+        let _ = crate::placement::save(placement);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -63,6 +104,42 @@ fn request_refresh(state: &AppState) {
 #[tauri::command]
 fn hide_panel(window: WebviewWindow) {
     let _ = window.hide();
+}
+
+/// Ist das Panel gerade ein Widget (frei platziert, bleibt offen)?
+#[tauri::command]
+fn get_pinned(panel: State<'_, PanelState>) -> bool {
+    panel.placement.lock().unwrap().is_some()
+}
+
+/// Stecknadel im Panel: `true` = an der jetzigen Stelle festmachen (Widget),
+/// `false` = zurück zum Flyout am Tray (gespeicherte Position wird gelöscht).
+#[tauri::command]
+fn set_pinned(pinned: bool, window: WebviewWindow, app: AppHandle) {
+    let panel = app.state::<PanelState>();
+    let placement = if pinned {
+        // Position unbekannt: lieber nichts ändern als eine gespeicherte löschen.
+        let Ok(p) = window.outer_position() else {
+            return;
+        };
+        Some(Placement { x: p.x, y: p.y })
+    } else {
+        None
+    };
+    panel.set_mode(placement);
+    panel.persist(placement);
+    // Widget = normales Fenster; Flyout = immer im Vordergrund (wie Windows-Flyouts).
+    let _ = window.set_always_on_top(placement.is_none());
+    let _ = app.emit("panel-pinned", placement.is_some());
+}
+
+/// Das Panel meldet: Maustaste auf der Titelzeile gedrückt. Ab jetzt zählen
+/// Verschiebungen als Nutzerwunsch, und Windows übernimmt das Ziehen.
+#[tauri::command]
+fn start_drag(window: WebviewWindow, app: AppHandle) {
+    *app.state::<PanelState>().drag_until.lock().unwrap() =
+        Some(Instant::now() + Duration::from_secs(3));
+    let _ = window.start_dragging();
 }
 
 /// Sucht das Geheimnis eines *aktiven* Providers (Claude-sessionKey, HF-Token,
@@ -257,7 +334,7 @@ pub fn run(show_on_start: bool) {
         // Muss als erstes Plugin kommen: Startet man die App ein zweites Mal,
         // beendet sich die neue Instanz und die laufende öffnet ihr Panel.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_panel(app, None);
+            show_panel(app, None, true);
         }))
         // Autostart über den Registry-Schlüssel HKCU\...\Run (Schalter im Tray-Menü).
         .plugin(tauri_plugin_autostart::init(
@@ -268,7 +345,8 @@ pub fn run(show_on_start: bool) {
         .plugin(tauri_plugin_opener::init())
         .manage(state.clone())
         .manage(PanelState {
-            pinned: show_on_start,
+            test_pinned: show_on_start,
+            placement: Mutex::new(crate::placement::load()),
             ..Default::default()
         })
         .invoke_handler(tauri::generate_handler![
@@ -281,22 +359,46 @@ pub fn run(show_on_start: bool) {
             set_language,
             set_order,
             start_login,
-            open_key_page
+            open_key_page,
+            get_pinned,
+            set_pinned,
+            start_drag
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
             setup_panel(app.handle());
             spawn_refresh_loop(app.handle().clone(), state.clone());
+            // Als Widget platziert: wie beim letzten Mal sofort an seiner Stelle zeigen.
+            let widget = app
+                .state::<PanelState>()
+                .placement
+                .lock()
+                .unwrap()
+                .is_some();
             if show_on_start {
-                show_panel(app.handle(), None);
+                show_panel(app.handle(), None, true);
+            } else if widget {
+                // Ohne Fokus: Beim Windows-Start soll das Widget nichts unterbrechen.
+                show_panel(app.handle(), None, false);
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        // `build` + `run` statt nur `run`: So können wir auf das Beenden reagieren.
+        .build(tauri::generate_context!())
         .expect(trs!(
             "Tauri-App konnte nicht starten",
             "Tauri app failed to start"
-        ));
+        ))
+        .run(|app, event| {
+            // Beim Beenden eine noch wartende Position sofort speichern.
+            if let tauri::RunEvent::Exit = event {
+                let panel = app.state::<PanelState>();
+                if panel.save_pending.swap(false, Ordering::SeqCst) {
+                    let current = *panel.placement.lock().unwrap();
+                    panel.persist(current);
+                }
+            }
+        });
 }
 
 /// Die Einträge des Tray-Menüs, damit sie beim Sprachwechsel neu beschriftet
@@ -385,7 +487,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         // `move`: Die Closure bekommt `autostart` mit, um den Haken auszulesen.
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "open" => show_panel(app, None),
+            "open" => show_panel(app, None, true),
             "refresh" => request_refresh(&app.state::<Arc<AppState>>()),
             "config" => open_config(),
             "autostart" => set_autostart(app, &autostart),
@@ -417,8 +519,13 @@ fn setup_panel(app: &AppHandle) {
     let handle = app.clone();
     // `move` verschiebt `handle` in die Closure, damit sie es später noch benutzen darf.
     window.on_window_event(move |event| match event {
-        WindowEvent::Focused(false) if !handle.state::<PanelState>().pinned => {
-            hide_panel_after_blur(&handle)
+        WindowEvent::Moved(position) => user_moved(&handle, *position),
+        WindowEvent::Focused(false) => {
+            let panel = handle.state::<PanelState>();
+            *panel.blurred_at.lock().unwrap() = Some(Instant::now());
+            if !panel.keep_open() {
+                hide_panel_after_blur(&handle);
+            }
         }
         WindowEvent::CloseRequested { api, .. } => {
             // Fenster nicht schließen, nur verstecken – die App läuft im Tray weiter.
@@ -427,6 +534,72 @@ fn setup_panel(app: &AppHandle) {
         }
         _ => {}
     });
+}
+
+/// Das Panel wurde verschoben. Kam das vom Nutzer (Titelzeile gezogen), wird es
+/// zum Widget: Position merken (verzögert speichern, nicht bei jedem Pixel).
+fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
+    let panel = app.state::<PanelState>();
+    let now = Instant::now();
+    // Nur während eines Ziehens an der Titelzeile (siehe `start_drag`).
+    {
+        let mut drag = panel.drag_until.lock().unwrap();
+        if !drag.is_some_and(|until| now < until) {
+            return;
+        }
+        // Jede Bewegung verlängert das Ziehen etwas; danach endet es von selbst.
+        *drag = Some(now + Duration::from_millis(1500));
+    }
+    let placement = Placement {
+        x: position.x,
+        y: position.y,
+    };
+    // `replace` setzt den neuen Wert und gibt den alten zurück.
+    let was_widget = panel.placement.lock().unwrap().replace(placement).is_some();
+    if !was_widget {
+        panel.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(window) = app.get_webview_window(PANEL) {
+            let _ = window.set_always_on_top(false);
+        }
+        let _ = app.emit("panel-pinned", true);
+    }
+    // `swap(true)` gibt den alten Wert zurück: Nur der erste Aufruf startet den Timer.
+    if !panel.save_pending.swap(true, Ordering::SeqCst) {
+        let generation = panel.generation.load(Ordering::SeqCst);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let panel = app.state::<PanelState>();
+            // Schon beim Beenden gespeichert? Dann nichts mehr tun.
+            if !panel.save_pending.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            // Inzwischen gelöst oder Monitor weg: nicht den alten Stand zurückschreiben.
+            if panel.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let current = *panel.placement.lock().unwrap();
+            panel.persist(current);
+        });
+    }
+}
+
+/// Arbeitsbereiche aller angeschlossenen Monitore (physische Pixel) mit Skalierung.
+fn monitor_areas(app: &AppHandle) -> Vec<Area> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let a = m.work_area();
+            Area {
+                x: a.position.x,
+                y: a.position.y,
+                width: a.size.width as i32,
+                height: a.size.height as i32,
+                scale: m.scale_factor(),
+            }
+        })
+        .collect()
 }
 
 fn hide_panel_after_blur(app: &AppHandle) {
@@ -445,12 +618,18 @@ fn remember_press(app: &AppHandle) {
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
     let panel = app.state::<PanelState>();
-    let just_hidden = panel
-        .hidden_at
-        .lock()
-        .unwrap()
-        .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
-    *panel.open_at_press.lock().unwrap() = visible || just_hidden;
+    let recently = |at: &Mutex<Option<Instant>>| {
+        at.lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+    };
+    *panel.open_at_press.lock().unwrap() = if panel.is_widget() {
+        // Widget: Hatte es eben noch den Fokus, versteckt der Klick es. Lag es nur
+        // irgendwo im Hintergrund, holt der Klick es nach vorn.
+        visible && recently(&panel.blurred_at)
+    } else {
+        visible || recently(&panel.hidden_at)
+    };
 }
 
 /// Maustaste losgelassen: War das Panel beim Drücken offen, bleibt es zu,
@@ -462,16 +641,55 @@ fn toggle_panel(app: &AppHandle, click: PhysicalPosition<f64>) {
             let _ = window.hide();
         }
     } else {
-        show_panel(app, Some(click));
+        show_panel(app, Some(click), true);
     }
 }
 
-/// Zeigt das Panel. Mit Klickposition erscheint es am Tray-Icon,
-/// sonst unten rechts auf dem Hauptbildschirm.
-fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>) {
+/// Zeigt das Panel: als Widget an seiner Stelle, sonst am Tray-Icon (mit
+/// Klickposition) bzw. unten rechts auf dem Hauptbildschirm.
+/// `activate`: Fokus holen (bei einem Klick ja, beim automatischen Start nein).
+fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: bool) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
     };
+    let panel = app.state::<PanelState>();
+    let logical_width = window
+        .outer_size()
+        .ok()
+        .zip(window.scale_factor().ok())
+        .map(|(size, scale)| size.to_logical::<f64>(scale).width)
+        .unwrap_or(380.0);
+
+    // Widget: an der gemerkten Stelle zeigen – sofern die Titelzeile dort auf einem
+    // angeschlossenen Bildschirm liegt.
+    let widget = *panel.placement.lock().unwrap();
+    if let Some(p) = widget {
+        if let Some(m) = crate::placement::fits(p, logical_width, &monitor_areas(app)) {
+            // Gleiche Höhenbegrenzung wie beim Flyout (kleine Bildschirme), unten nicht
+            // über den Arbeitsbereich hinaus.
+            let available = m.height as f64 / m.scale - 24.0;
+            let height = PANEL_HEIGHT.min(available).max(200.0);
+            let _ = window.set_size(LogicalSize::new(logical_width, height));
+            let h = (height * m.scale).round() as i32;
+            let y = p.y.min(m.y + m.height - h).max(m.y);
+            let _ = window.set_position(PhysicalPosition::new(p.x, y));
+            let _ = window.set_always_on_top(false);
+            apply_window_look(app, &window);
+            let _ = window.show();
+            if activate {
+                let _ = window.set_focus();
+            }
+            return;
+        }
+        // Bildschirm fehlt (z. B. Laptop ohne Dock): diesmal als Flyout. Die Datei
+        // bleibt, damit es mit dem Bildschirm beim nächsten Start wieder klappt.
+        panel.set_mode(None);
+        let _ = app.emit("panel-pinned", false);
+        if !activate {
+            return; // automatischer Start: still im Tray bleiben
+        }
+    }
+    let _ = window.set_always_on_top(true);
     let monitor = match click {
         Some(p) => app.monitor_from_point(p.x, p.y).ok().flatten(),
         None => None,
@@ -520,7 +738,9 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>) {
     }
     apply_window_look(app, &window);
     let _ = window.show();
-    let _ = window.set_focus();
+    if activate {
+        let _ = window.set_focus();
+    }
 }
 
 /// Durchscheinender Hintergrund wie bei den Windows-11-Flyouts (Acrylic), aber nur,

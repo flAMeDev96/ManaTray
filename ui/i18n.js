@@ -16,6 +16,8 @@
   const TEXTS = {
     de: {
       settings: "Einstellungen",
+      "pin.off": "Anheften – Panel bleibt offen (oder an der Titelzeile verschieben)",
+      "pin.on": "Angeheftet – klicken, um wieder am Tray aufzuklappen",
       refresh: "Jetzt aktualisieren",
       "section.appearance": "Darstellung",
       "theme.label": "Farbschema",
@@ -91,6 +93,8 @@
     },
     en: {
       settings: "Settings",
+      "pin.off": "Pin – keep the panel open (or drag it by the title bar)",
+      "pin.on": "Pinned – click to open it at the tray again",
       refresh: "Refresh now",
       "section.appearance": "Appearance",
       "theme.label": "Color scheme",

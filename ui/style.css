@@ -256,7 +256,19 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   padding: 8px 10px 8px 13px;
 }
 .provider-row .name { font-weight: 600; }
-.provider-row .state { margin-left: auto; text-align: right; font-size: 12px; }
+/* Status nimmt den Platz zwischen Name und Pfeilen; zu lang -> mit "…" gekürzt,
+   statt die Pfeile in eine neue Zeile zu schieben (voller Text im Tooltip). */
+.provider-row .name { flex-shrink: 0; }
+.provider-row .state {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
 .state-ok { color: var(--green); }
 .state-error { color: var(--red); }
 .state-missing, .state-pending { color: var(--muted); }
@@ -523,3 +535,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .card.provider-row { flex-wrap: wrap; }
 .provider-row .login-control, .provider-row .login-note { order: 10; flex-basis: 100%; padding-left: 30px; }
 .login-note { font-size: 11px; }
+
+/* Ziehbereich (Titelzeile) und Stecknadel */
+#titlebar { cursor: default; }
+#pin-toggle[aria-pressed="true"] svg path { fill: currentColor; fill-opacity: 0.25; }
