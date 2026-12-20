@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $id = 'flAMeDev96.ManaTray'
 $repo = 'flAMeDev96/ManaTray'
-$schema = '1.12.0'
+$schema = '1.28.0'
 $file = "ManaTray_${Version}_x64-setup.exe"
 $url = "https://github.com/$repo/releases/download/v$Version/$file"
 
