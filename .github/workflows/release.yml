@@ -54,10 +54,10 @@ jobs:
         # Same script as locally: strips build paths from the binary.
         run: .\tools\build-release.ps1
 
-      # --- Code signing via SignPath (free for open-source projects) ---------------------
-      # Runs only when configured: repository variables SIGNPATH_ORGANIZATION_ID,
+      # --- Optional: code signing via SignPath (currently not used) -----------------------
+      # Skipped unless configured: repository variables SIGNPATH_ORGANIZATION_ID,
       # SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG and secret SIGNPATH_API_TOKEN.
-      # Every signature is approved manually in SignPath (see CODE_SIGNING.md).
+      # Update CODE_SIGNING.md before enabling this.
       - name: Upload installer for signing
         id: unsigned
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
@@ -91,7 +91,7 @@ jobs:
           if ($installers.Count -ne 1) { throw "Expected exactly one installer in $dir, found: $($installers.Count)" }
           $installer = $installers[0]
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
-          $signed = if ($dir -like '*signed') { 'Signed via SignPath.' } else { 'Not code-signed yet.' }
+          $signed = if ($dir -like '*signed') { 'Signed via SignPath.' } else { 'Not code-signed.' }
           $notes = @(
             "SHA-256 ($($installer.Name)): $hash",
             '',

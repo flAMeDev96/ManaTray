@@ -149,7 +149,7 @@ Every provider is queried independently: if one fails, the others keep showing t
 > ```
 
 > [!IMPORTANT]
-> The installer is not code-signed yet (see the [Code signing policy](CODE_SIGNING.md)), so Edge and Windows SmartScreen may warn you: *More info → Run anyway*. Each release lists the SHA-256 checksum of the installer.
+> The installer is not code-signed (see the [Code signing policy](CODE_SIGNING.md)), so Edge and Windows SmartScreen may warn you: *More info → Run anyway*. Each release lists the SHA-256 checksum of the installer.
 
 Requirements: Windows 10 or 11 with WebView2 (preinstalled on current Windows).
 
@@ -238,7 +238,7 @@ Silent uninstall (e.g. winget) keeps the data as well; `uninstall.exe /S /DELETE
 
 ## ✍️ Code signing policy
 
-Release installers are going to be signed via SignPath. See the [Code signing policy](CODE_SIGNING.md) for what is signed, the team roles and the privacy policy. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application pending).
+Release installers are not code-signed. They are built from this repository by GitHub Actions, and each release lists the SHA-256 checksum. The [Code signing policy](CODE_SIGNING.md) explains how to verify a download and contains the privacy policy.
 
 ## 🧱 Building from source
 

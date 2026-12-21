@@ -1,14 +1,17 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+ManaTray's release installers are currently **not code-signed**. Edge and Windows SmartScreen may therefore warn you about the download.
 
-> Status: ManaTray has applied for the free SignPath Foundation code signing program for open-source projects. Until the application is approved, release installers are **not signed**; each release lists its SHA-256 checksum so you can verify the download.
+## How to verify a download
 
-## What is signed
+- Download the installer `ManaTray_<version>_x64-setup.exe` only from [GitHub Releases](https://github.com/flAMeDev96/ManaTray/releases). It is built from this repository's source by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners, not on a private computer.
+- Each release lists the SHA-256 checksum of its installer. Compare it in PowerShell:
 
-- The Windows installer `ManaTray_<version>_x64-setup.exe` attached to [GitHub Releases](https://github.com/flAMeDev96/ManaTray/releases).
-- Only binaries built from this repository's source by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners are submitted for signing. Nothing built elsewhere is signed.
-- Product name and version in the signed files match the project ("ManaTray") and the release version.
+  ```powershell
+  Get-FileHash .\ManaTray_<version>_x64-setup.exe -Algorithm SHA256
+  ```
+
+If installers are signed in the future, this page will say who signs them and how.
 
 ## Team roles
 
@@ -16,12 +19,10 @@ ManaTray is maintained by a single person.
 
 | Role | Members |
 |---|---|
-| Committers and reviewers | [flAMeDev96](https://github.com/flAMeDev96) |
-| Approvers | [flAMeDev96](https://github.com/flAMeDev96) |
+| Committers, reviewers and releases | [flAMeDev96](https://github.com/flAMeDev96) |
 
 - Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
-- Every signing request is approved manually by an approver; there is no automatic signing.
-- All team members use multi-factor authentication for GitHub and SignPath.
+- Releases are created as drafts and published manually.
 
 ## Privacy policy
 
