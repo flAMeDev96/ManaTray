@@ -90,7 +90,9 @@ $providers = @(
     @('claude', 'Claude', '#d97757'), @('chatgpt', 'ChatGPT', '#10a37f'), @('antigravity', 'Antigravity', '#8f8cf0'),
     @('huggingface', 'Hugging Face', '#ffd21e'), @('copilot', 'Copilot', '#a371f7'), @('magnific', 'Magnific', '#c86bfa'),
     @('zai', 'z.ai', '#5b8def'), @('minimax', 'MiniMax', '#f2456c'), @('kimi', 'Kimi Code', '#4fc3f7'),
-    @('mistral', 'Mistral', '#fa6a1f'), @('elevenlabs', 'ElevenLabs', '#c9c9c9'), @('deepl', 'DeepL', '#3aa0e6')
+    @('mistral', 'Mistral', '#fa6a1f'), @('elevenlabs', 'ElevenLabs', '#c9c9c9'), @('deepl', 'DeepL', '#3aa0e6'),
+    @('grok', 'Grok', '#a9a9b0'), @('muse', 'Muse Code', '#4a9bff'), @('opencode', 'OpenCode Go', '#b3a78f'),
+    @('openrouter', 'OpenRouter', '#8f9bff'), @('deepseek', 'DeepSeek', '#5b7cff')
 )
 $tiles = for ($i = 0; $i -lt $providers.Count; $i++) {
     $id, $name, $color = $providers[$i]
@@ -112,8 +114,10 @@ $tiles = for ($i = 0; $i -lt $providers.Count; $i++) {
   </g>
 "@
 }
+# Three rows of tiles, 150 apart, plus margins.
+$height = 24 + 150 * [math]::Ceiling($providers.Count / 6)
 $providersSvg = @"
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 324" width="936" height="324" role="img" aria-label="Supported providers">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 $height" width="936" height="$height" role="img" aria-label="Supported providers">
   <defs>
     <linearGradient id="gemini-gradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4285F4"/><stop offset="0.55" stop-color="#9B72CB"/><stop offset="1" stop-color="#D96570"/></linearGradient>
   </defs>

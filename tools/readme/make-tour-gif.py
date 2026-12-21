@@ -18,7 +18,7 @@ ORDER = [
     "panel-taskbar-teal",
     "settings-dark-en",
 ]
-SIZE = (380, 600)  # native panel size; the screenshots are 2x resolution
+SIZE = (380, 600)  # default panel size; the screenshots are 2x resolution
 HOLD_MS = 1800  # how long each image is held
 FADE_STEPS = 6  # intermediate frames per crossfade
 FADE_MS = 60

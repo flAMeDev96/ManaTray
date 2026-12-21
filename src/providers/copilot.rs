@@ -41,7 +41,7 @@ use super::common::{
 };
 use super::{Provider, http_client, read_json_limited};
 use crate::config::Config;
-use crate::model::{ProviderUsage, UsageWindow};
+use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
 const HOST: &str = "api.github.com";
@@ -331,6 +331,20 @@ impl UsageResponse {
             (None, _) => trs!("Verbrauch unbekannt", "Usage unknown").to_string(),
         };
 
+        // More used than included: GitHub bills the rest separately.
+        let extra = match (used, limit) {
+            (Some(u), Some(l)) if u > l => Some(ExtraUsage {
+                active: true,
+                remaining_fraction: None,
+                detail: tr!(
+                    "{} über dem Kontingent",
+                    "{} beyond the quota",
+                    format_number(u - l)
+                ),
+            }),
+            _ => None,
+        };
+
         let label = if legacy {
             trs!("Premium Requests (Monat)", "Premium requests (month)")
         } else {
@@ -338,7 +352,7 @@ impl UsageResponse {
         };
 
         ProviderUsage {
-            extra: None,
+            extra,
             plan: plan.map(|p| p.display_name().to_string()),
             source: Some("GitHub Billing API".to_string()),
             windows: vec![UsageWindow {
@@ -347,6 +361,7 @@ impl UsageResponse {
                 remaining_fraction,
                 resets_at: next_month_start(now),
                 detail: Some(detail),
+                amount: None,
                 collapsed: false,
             }],
         }
@@ -651,5 +666,16 @@ mod tests {
         assert!(validate_token("sk-1234567890abcdef").is_err());
         assert!(validate_token("ghp_").is_err());
         assert!(validate_token("github_pat_foo bar").is_err());
+    }
+
+    #[test]
+    fn usage_beyond_the_quota() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+        let json = r#"{"usageItems": [{"unitType": "ai-credits", "grossQuantity": 1800}]}"#;
+        let usage = parse(json, Some(Plan::Pro), Some(1500.0), now);
+        assert!(usage.runs_on_extra());
+        assert_eq!(usage.extra.unwrap().detail, "300 über dem Kontingent");
+        let within = parse(json, Some(Plan::ProPlus), Some(7000.0), now);
+        assert!(within.extra.is_none());
     }
 }

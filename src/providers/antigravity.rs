@@ -14,7 +14,6 @@
 //! Error messages never include raw agy output, only our own text.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -23,9 +22,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use tokio::process::Command;
 
 use super::Provider;
+use super::cli_tool::{RunError, RunErrorKind, parse_version, version_at_least};
 use crate::model::{ProviderUsage, UsageWindow};
 
 /// Starting from this version, `/usage` in print mode is a local command.
@@ -60,45 +59,6 @@ impl std::fmt::Display for QuotaSpent {
 }
 
 impl std::error::Error for QuotaSpent {}
-
-/// What can go wrong when starting agy. An `enum` with data in its
-/// variants: `match` must handle every case, so none can be forgotten.
-#[derive(Debug)]
-enum RunError {
-    /// Program could not be started (e.g. not found).
-    Spawn(std::io::ErrorKind),
-    /// No response within `COMMAND_TIMEOUT`.
-    Timeout,
-    /// Program ran, but exited with an error code. `printed`: it still wrote
-    /// something to stdout (unexpected for a failed `/usage`).
-    Exit { code: Option<i32>, printed: bool },
-}
-
-impl std::fmt::Display for RunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RunError::Spawn(kind) => f.write_str(&tr!(
-                "agy ließ sich nicht starten ({kind})",
-                "Failed to start agy ({kind})"
-            )),
-            RunError::Timeout => f.write_str(trs!(
-                "agy hat nicht rechtzeitig geantwortet",
-                "agy did not respond in time"
-            )),
-            RunError::Exit {
-                code: Some(code), ..
-            } => f.write_str(&tr!(
-                "agy endete mit Exit-Code {code}",
-                "agy exited with code {code}"
-            )),
-            RunError::Exit { code: None, .. } => {
-                f.write_str(trs!("agy wurde abgebrochen", "agy was terminated"))
-            }
-        }
-    }
-}
-
-impl std::error::Error for RunError {}
 
 #[async_trait]
 impl Provider for Antigravity {
@@ -155,7 +115,7 @@ impl Provider for Antigravity {
             Ok(stdout) => stdout,
             // A timeout on /usage (normally ~3 s) suggests a model call:
             // stop as a precaution.
-            Err(RunError::Timeout) => {
+            Err(err) if err.kind == RunErrorKind::Timeout => {
                 self.tripped.store(true, Ordering::Relaxed);
                 bail!(tr!(
                     "agy hat nicht rechtzeitig geantwortet – Abfragen vorsorglich gestoppt",
@@ -165,7 +125,7 @@ impl Provider for Antigravity {
             // Failed, but printed something: we cannot tell what agy did
             // (maybe a model reply), so stop as a precaution too. A failure
             // without output (e.g. offline) is just a normal, transient error.
-            Err(err @ RunError::Exit { printed: true, .. }) => {
+            Err(err) if err.printed() => {
                 self.tripped.store(true, Ordering::Relaxed);
                 return Err(anyhow::Error::from(err).context(tr!(
                     "unklare Antwort von agy – Abfragen vorsorglich gestoppt",
@@ -305,70 +265,9 @@ async fn find_checked_binary() -> Result<CheckedAgy> {
     }
 }
 
-/// Runs agy without a console window and returns stdout.
-/// stderr is intentionally discarded: it could contain arbitrary (even secret) content.
+/// Runs agy (see `cli_tool::run`).
 async fn run(program: &Path, args: &[&str]) -> std::result::Result<String, RunError> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // If the future is cancelled (timeout), tokio terminates the process.
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        // CREATE_NO_WINDOW: otherwise a console window flashes on every query.
-        cmd.creation_flags(0x0800_0000);
-    }
-
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| RunError::Timeout)?
-        .map_err(|err| RunError::Spawn(err.kind()))?;
-
-    if !output.status.success() {
-        return Err(RunError::Exit {
-            code: output.status.code(),
-            printed: !output.stdout.trim_ascii().is_empty(),
-        });
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Whether the version text names a pre-release ("1.1.11-rc.1", "1.2.0-beta").
-fn is_prerelease(text: &str) -> bool {
-    text.split_whitespace()
-        .map(|t| t.trim_start_matches('v'))
-        .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))
-        // "-" before any "+": "+build-5" is build metadata, not a pre-release.
-        .is_some_and(|t| t.split('+').next().unwrap_or(t).contains('-'))
-}
-
-/// Is the version printed by `agy --version` at least `min`? A pre-release of
-/// exactly `min` ("1.1.11-rc.1") may predate the release, so it does not count.
-fn version_at_least(text: &str, min: (u32, u32, u32)) -> Option<bool> {
-    let version = parse_version(text)?;
-    Some(version > min || (version == min && !is_prerelease(text)))
-}
-
-/// "1.6.1", "agy v1.6.1" or "1.1.11-rc.1" -> (1, 6, 1) or (1, 1, 11)
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    // First word that starts with a digit and contains a dot.
-    let token = text
-        .split_whitespace()
-        .map(|t| t.trim_start_matches('v'))
-        .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))?;
-    // Read only the leading digits of each part ("11-rc" -> 11).
-    let number = |part: &str| -> Option<u32> {
-        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-        digits.parse().ok()
-    };
-    let mut parts = token.split('.');
-    Some((
-        number(parts.next()?)?,
-        number(parts.next()?)?,
-        parts.next().and_then(number).unwrap_or(0),
-    ))
+    super::cli_tool::run("agy", program, args, COMMAND_TIMEOUT).await
 }
 
 // ---------------------------------------------------------------------------
@@ -490,6 +389,7 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
                         .map(|f| f.min(1.0)),
                     resets_at: b.reset_time.as_ref().and_then(parse_reset),
                     detail: None,
+                    amount: None,
                     collapsed,
                 };
                 (rank, window)

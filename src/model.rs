@@ -21,9 +21,22 @@ pub struct UsageWindow {
     pub resets_at: Option<DateTime<Utc>>,
     /// Optional extra text in absolute numbers, e.g. "180 of 300 s remaining".
     pub detail: Option<String>,
+    /// Value for quotas without a total, e.g. a prepaid balance "12.40 USD".
+    /// Shown instead of percentage and bar.
+    pub amount: Option<String>,
     /// Secondary window: the panel shows its group collapsed (expandable).
     /// It still counts toward the tray icon and tooltip.
     pub collapsed: bool,
+}
+
+impl UsageWindow {
+    /// The value as text: a fixed amount if there is one, otherwise the percentage.
+    pub fn value_text(&self) -> String {
+        match &self.amount {
+            Some(amount) => amount.clone(),
+            None => format_percent(self.remaining_fraction),
+        }
+    }
 }
 
 /// Everything a provider returns from a single fetch.

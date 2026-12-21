@@ -17,6 +17,8 @@
   --amber: #f0be3c;
   --red: #e85454;
   --gray: #969ba5;
+  /* Extra usage (same meaning as in the tray icon). */
+  --extra: #22d3ee;
 
   /* Brand colors per provider. --brand colors the accent stripe and progress bars. */
   --brand-claude: #d97757;
@@ -32,6 +34,11 @@
   --brand-mistral: #fa6a1f;
   --brand-elevenlabs: #c9c9c9;
   --brand-deepl: #3aa0e6;
+  --brand-grok: #dcdce0;
+  --brand-muse: #4a9bff;
+  --brand-opencode: #c9bfae;
+  --brand-openrouter: #8f9bff;
+  --brand-deepseek: #5b7cff;
   --brand-default: #8b919c;
   color-scheme: dark;
 }
@@ -54,6 +61,7 @@
   --amber: #c98f0a;
   --red: #cf3b3b;
   --gray: #8b919c;
+  --extra: #0891b2;
   /* Slightly stronger on white so yellow and orange remain readable. */
   --brand-claude: #c96442;
   --brand-antigravity-solid: #6f6ad8;
@@ -67,6 +75,11 @@
   --brand-mistral: #e05300;
   --brand-elevenlabs: #3a3a3a;
   --brand-deepl: #0f2b46;
+  --brand-grok: #2b2b2f;
+  --brand-muse: #0a66d8;
+  --brand-opencode: #6b6254;
+  --brand-openrouter: #5560d8;
+  --brand-deepseek: #3a5be8;
   color-scheme: light;
 }
 
@@ -165,6 +178,11 @@
 .card.brand-mistral { --brand: var(--brand-mistral); --brand-solid: var(--brand-mistral); }
 .card.brand-elevenlabs { --brand: var(--brand-elevenlabs); --brand-solid: var(--brand-elevenlabs); }
 .card.brand-deepl { --brand: var(--brand-deepl); --brand-solid: var(--brand-deepl); }
+.card.brand-grok { --brand: var(--brand-grok); --brand-solid: var(--brand-grok); }
+.card.brand-muse { --brand: var(--brand-muse); --brand-solid: var(--brand-muse); }
+.card.brand-opencode { --brand: var(--brand-opencode); --brand-solid: var(--brand-opencode); }
+.card.brand-openrouter { --brand: var(--brand-openrouter); --brand-solid: var(--brand-openrouter); }
+.card.brand-deepseek { --brand: var(--brand-deepseek); --brand-solid: var(--brand-deepseek); }
 
 * { box-sizing: border-box; }
 
@@ -202,9 +220,20 @@ body {
 header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   padding: 12px 14px 8px;
 }
+/* Brand icon next to the title, with a soft glow in the color of the mana. */
+#app-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  filter: drop-shadow(0 0 5px rgba(0, 229, 255, 0.35));
+}
+/* `min-width: 0` lets the text shrink ("…") instead of pushing the buttons out. */
+.header-text { flex: 1; min-width: 0; }
+.header-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 h1 { font-size: 15px; font-weight: 600; margin: 0; }
 h2 { font-size: 14px; font-weight: 600; margin: 0; }
@@ -539,3 +568,130 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 /* Drag area (title bar) and pin button */
 #titlebar { cursor: default; }
 #pin-toggle[aria-pressed="true"] svg path { fill: currentColor; fill-opacity: 0.25; }
+
+/* Switch in the settings (Start with Windows), like in Windows 11 */
+.card.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+.card.switch-row::before { display: none; }
+.switch-row input {
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.switch-row input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease;
+}
+.switch-row input:checked { background: var(--accent); border-color: var(--accent); }
+.switch-row input:checked::before { background: var(--on-accent); transform: translateX(18px); }
+.switch-row input:disabled { opacity: 0.4; cursor: default; }
+
+/* Extra usage beyond the included quota */
+.window.extra .label { color: var(--extra); }
+.window.extra .bar > span { background: var(--extra); }
+.window.extra.no-bar .percent { font-weight: 400; color: var(--muted); text-align: right; }
+/* Amounts ("12.40 USD") are longer than a percentage: never wrap them. */
+.window.no-bar .percent { white-space: nowrap; }
+.window.extra.in-use .percent { color: var(--extra); font-weight: 600; }
+
+/* --- Compact view: one line per quota -------------------------------------
+   Same HTML as the normal view, only arranged differently (class on <html>,
+   set by main.js). Each window becomes a grid row:
+   label | bar | percent | time until reset. Full details are in the tooltip. */
+.short-reset { display: none; }
+
+/* label | bar | percent | time until reset */
+.compact #cards { --columns: minmax(0, 7fr) minmax(32px, 5fr) 34px 56px; }
+.compact header { gap: 8px; padding: 7px 8px 5px 10px; }
+.compact #app-icon { width: 22px; height: 22px; border-radius: 5px; }
+.compact h1 { font-size: 13px; }
+.compact #interval { display: none; }
+.compact .header-buttons { gap: 3px; }
+.compact .icon-button { width: 25px; height: 25px; border-radius: 6px; }
+.compact .icon-button svg { width: 14px; height: 14px; }
+
+.compact #scroll { padding: 0 8px 8px; }
+.compact #cards { gap: 4px; }
+.compact #cards > .card { padding: 4px 8px 5px 11px; border-radius: 6px; }
+.compact #cards .card-head { margin-bottom: 1px; }
+.compact #cards .title { gap: 6px; min-width: 0; }
+.compact #cards .icon { width: 16px; height: 16px; border-radius: 4px; font-size: 11px; flex-shrink: 0; }
+.compact #cards .icon svg { width: 12px; height: 12px; }
+.compact #cards h2 { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact #cards .plan,
+.compact #cards .reset,
+.compact #cards .has-values .updated { display: none; }
+.compact #cards .updated { margin-top: 2px; }
+.compact #cards .banner { margin-bottom: 3px; padding: 3px 7px; border-radius: 5px; font-size: 11px; }
+.compact #cards .group + .group { margin-top: 2px; }
+.compact #cards .group-name { margin: 0; font-size: 10px; line-height: 14px; }
+.compact #cards .group.collapsible[open] > summary { margin-bottom: 0; }
+
+.compact #cards .window {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  column-gap: 6px;
+  height: 17px;
+  margin: 0;
+  font-size: 11.5px;
+}
+/* `contents`: the row itself disappears, its children become grid cells. */
+.compact #cards .window-row { display: contents; }
+.compact #cards .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact #cards .bar { grid-row: 1; grid-column: 2; height: 5px; margin: 0; }
+.compact #cards .percent { grid-row: 1; grid-column: 3; text-align: right; }
+.compact #cards .short-reset {
+  display: block;
+  grid-row: 1;
+  grid-column: 4;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+/* Unknown value: no room for the word, so a dash plus the hatched bar. */
+.compact #cards .bar.unknown { background-size: 8px 8px; }
+.compact #cards .window:has(.bar.unknown) .percent { font-size: 0; }
+.compact #cards .window:has(.bar.unknown) .percent::after { content: "–"; font-size: 11.5px; }
+.compact #cards .no-bar .percent {
+  grid-column: 2 / 5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One quota only: provider name and bar share a line. The card uses the same
+   columns as the rows above, so all bars line up; the name replaces the label. */
+.compact #cards > .card.single {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  column-gap: 6px;
+  font-size: 11.5px;
+}
+.compact #cards .single .card-head { grid-row: 1; grid-column: 1; min-width: 0; margin: 0; }
+.compact #cards .single .groups,
+.compact #cards .single .group,
+.compact #cards .single .window { display: contents; }
+.compact #cards .single .label { display: none; }

@@ -14,6 +14,10 @@
 <h3 align="center">How much is left of your Claude, ChatGPT, Gemini … quota – and when does it reset?</h3>
 <p align="center">ManaTray answers that with one glance at the Windows tray.</p>
 
+> [!IMPORTANT]
+> ### 💧 Checking your quota costs no tokens
+> ManaTray only **reads** the usage figures your providers already keep. It never sends a prompt, never calls a model and never uses up your quota – no matter how often it refreshes.
+
 <p align="center">
   <a href="#-features">Features</a> ·
   <a href="#-supported-providers">Providers</a> ·
@@ -33,11 +37,21 @@
   <tr>
     <td width="50%" valign="top">
       <h4>🧪 Tray icon at a glance</h4>
-      A pie chart of the card at the top of your list – green, yellow below 20&nbsp;%, red below 10&nbsp;%, gray if unknown.
+      A ring of ten segments for the card at the top of your list – green, yellow below 20&nbsp;%, red below 10&nbsp;%. A cyan ring with a plus means: quota used up, extra usage is active. Drawn sharply for every display scale, on light and dark taskbars.
     </td>
     <td width="50%" valign="top">
       <h4>📊 One card per provider</h4>
-      Bars, remaining percent, reset countdown and last update for every window (5 hours, week, month …). Reorder by drag and drop.
+      Bars, remaining percent, reset countdown and last update for every window (5 hours, week, month …). Reorder by drag and drop. Bought credits and extra usage beyond the quota get their own line.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>📏 Compact view, any size</h4>
+      One line per quota: a dozen providers fit into a small window. Drag the edges to resize; each view remembers its own size.
+    </td>
+    <td valign="top">
+      <h4>🚀 Starts with Windows</h4>
+      If you like: a switch in the settings, in the tray menu and in the installer. Off by default.
     </td>
   </tr>
   <tr>
@@ -67,6 +81,7 @@
     <td align="center"><img src="docs/screenshots/panel-dark-de.png" width="230" alt="Dark theme, German UI"><br><sub>Dark · German UI</sub></td>
     <td align="center"><img src="docs/screenshots/panel-taskbar-de.png" width="230" alt="Taskbar color"><br><sub>Taskbar color</sub></td>
     <td align="center"><img src="docs/screenshots/panel-light-en.png" width="230" alt="Light theme, English UI"><br><sub>Light · English UI</sub></td>
+    <td align="center"><img src="docs/screenshots/compact-dark-en.png" width="230" alt="Compact view"><br><sub>Compact view</sub></td>
   </tr>
 </table>
 
@@ -78,39 +93,44 @@
 ## 🧩 Supported providers
 
 <p align="center">
-  <img src="docs/providers.svg" alt="Claude, ChatGPT, Antigravity, Hugging Face, Copilot, Magnific, z.ai, MiniMax, Kimi Code, Mistral, ElevenLabs, DeepL" width="100%">
+  <img src="docs/providers.svg" alt="Claude, ChatGPT, Antigravity, Hugging Face, Copilot, Magnific, z.ai, MiniMax, Kimi Code, Mistral, ElevenLabs, DeepL, Grok, Muse Code, OpenCode Go, OpenRouter, DeepSeek" width="100%">
 </p>
 
 | Provider | What is shown | Sign-in | Status |
 |---|---|---|:---:|
 | **Google Antigravity** (AI Pro) | 5-hour and weekly windows per model group | `agy` CLI (1.1.11+; *Sign in* needs 1.5.28+) | ✅ |
-| **Claude** (Pro/Max) | 5 hours, week (and Opus/Sonnet weeks) | Claude Code login; optional: claude.ai `sessionKey` | ✅ |
-| **ChatGPT** (Plus/Pro, several workspaces) | 5 hours, week (as reported) | Codex CLI login (`codex login`) | ✅ |
+| **Claude** (Pro/Max) | 5 hours, week (and Opus/Sonnet weeks), extra usage | Claude Code login; optional: claude.ai `sessionKey` | ✅ |
+| **ChatGPT** (Plus/Pro, several workspaces) | 5 hours, week (as reported), credits | Codex CLI login (`codex login`) | ✅ |
 | **Hugging Face** | ZeroGPU daily quota | fine-grained token with billing read access | ✅ |
 | **Magnific** | credits (no reset date) | API key | 🧪 |
-| **GitHub Copilot** (personally paid plans) | monthly AI credits or premium requests | fine-grained token with "Plan: read" | 🧪 |
+| **GitHub Copilot** (personally paid plans) | monthly AI credits or premium requests, usage beyond them | fine-grained token with "Plan: read" | 🧪 |
 | **z.ai** GLM Coding Plan (personal) | 5 hours, week, MCP tools | API key | 🧪 |
 | **MiniMax** M Plan (international) | 5 hours, week | M Plan key | 🧪 |
-| **Kimi Code** | 5 hours, week, month | Kimi Code API key | 🧪 |
+| **Kimi Code** | 5 hours, week, month, booster credit | Kimi Code API key | 🧪 |
 | **Mistral** (Vibe / API budget) | budget windows | API key | 🧪 |
 | **ElevenLabs** | credits per period | API key | 🧪 |
 | **DeepL API** (Free/Pro) | characters per period | API key | 🧪 |
+| **Grok** (subscription) | week, pay-as-you-go | Grok CLI login (`grok login`, 1.0.14+) | 🧪 |
+| **Muse Code** | 5 hours, week | Muse CLI login (`muse login`, 1.4.13+) | 🧪 |
+| **OpenCode Go** | 5 hours, week, month | API key or OpenCode CLI login | 🧪 |
+| **OpenRouter** | key limit, free requests per day; balance with a management key | API key | 🧪 |
+| **DeepSeek API** | balance | API key | 🧪 |
 
-✅ tested with a real account · 🧪 experimental: built from the provider's documentation (Kimi Code: from the vendor's own open-source CLI) and tested with sample responses, not yet with a real account. Feedback is welcome – but **never post API keys, tokens or login files in issues.**
+✅ tested with a real account · 🧪 experimental: built from the provider's documentation (Kimi Code: from the vendor's own open-source CLI; Grok and Muse Code: from the output described by other open-source tools) and tested with sample responses, not yet with a real account. Feedback is welcome – but **never post API keys, tokens or login files in issues.**
 
 ## 🔄 How it works
 
 ```mermaid
 flowchart LR
     subgraph PC["Your PC"]
-        CLI["Official CLI logins<br/>Claude Code · Codex · agy"]
+        CLI["Official CLIs and their logins<br/>Claude Code · Codex · agy · Grok · Muse"]
         CM["Windows Credential Manager<br/>API keys you entered"]
         MT(["ManaTray"])
         CLI -- read only --> MT
         CM --> MT
     end
     MT -- "HTTPS, read-only usage requests" --> P["Provider usage endpoints"]
-    MT --> Tray["Tray icon (pie chart)"]
+    MT --> Tray["Tray icon (segmented ring)"]
     MT --> Panel["Panel (cards, countdowns)"]
 ```
 
@@ -119,7 +139,7 @@ Every provider is queried independently: if one fails, the others keep showing t
 ## 📦 Installation
 
 1. Download `ManaTray_<version>_x64-setup.exe` from the [Releases](https://github.com/flAMeDev96/ManaTray/releases) page.
-2. Run it. ManaTray installs per user, no administrator rights needed.
+2. Run it. ManaTray installs per user, no administrator rights needed. On the last page you can choose to start it with Windows.
 3. ManaTray starts in the tray. Left-click the icon for the panel; the slider button opens the settings. Right-click for the menu (refresh, open configuration, start with Windows, quit).
 
 > [!TIP]
@@ -139,9 +159,14 @@ Open **Settings → Sign-ins**.
 
 - **Claude, ChatGPT, Antigravity** use the sign-in of their official CLI (Claude Code, Codex CLI, `agy`). If you are not signed in, the *Sign in* button in the provider's row (or in its error message) starts the CLI's own login in a console window and your browser opens.
   Claude Code's access token is short-lived (a few hours) and is renewed by Claude Code whenever you use it. ManaTray never renews it itself, so after a longer break you may need to click *Sign in again*.
+- **Grok, Muse Code** work the same way with their CLIs. ManaTray asks the CLI for the quota (`grok usage --json`, `muse usage --json`) and never sees the login itself. The CLI must be installed as an `.exe`.
 - **All other providers:** click the provider's row, then *Open key page* (GitHub and Hugging Face: *Create token (pre-filled)*), create a key there and paste it into the field. Keys are stored in the Windows Credential Manager, never in a file.
 
 **Flyout and widget.** By default the panel opens at the tray and closes when you click elsewhere. Drag it by its title bar to turn it into a widget: it stays open where you put it – also on another monitor – and reappears there after a restart. The pin button switches back and forth. If that monitor is gone later (e.g. laptop without dock), the panel opens at the tray again.
+
+**Size and view.** Drag any edge of the panel to resize it. The button with the four lines (or *Settings → View*) switches to the compact view with one line per quota; hover over a line for the details. ManaTray remembers one size for each view.
+
+**Extra usage.** If you bought credits or switched on pay-as-you-go, the card shows it on its own line. Once the included quota is used up and extra usage takes over, the tray icon turns cyan with a plus instead of red.
 
 <details>
 <summary><b>Configuration file</b></summary>
@@ -175,7 +200,7 @@ codex_home = 'C:\Users\NAME\.codex-work'   # a second Codex login
 # workspace_id = "…"                       # see: manatray --list-chatgpt-workspaces
 ```
 
-The widget position is stored in `%APPDATA%\ManaTray\panel.json`.
+Position, size and view of the panel are stored in `%APPDATA%\ManaTray\panel.json`.
 </details>
 
 <details>
@@ -187,13 +212,14 @@ The installer does not add ManaTray to `PATH`; call it as `%LOCALAPPDATA%\ManaTr
 manatray --once                      prints all values once and exits (exit code 1 on errors)
 manatray --list-chatgpt-workspaces   lists the workspaces of your configured Codex logins
 manatray --show                      starts with the panel open (it stays open on focus loss)
+manatray --remove-all-data           deletes ManaTray's settings and saved keys
 manatray --version / --help
 ```
 </details>
 
 ## 🔒 Privacy and security
 
-- Login files of other tools (`~/.claude` or `CLAUDE_CONFIG_DIR`, `~/.codex` or `CODEX_HOME`) are only **read**, never changed. The *Sign in* buttons start the official CLIs, which write their own login files.
+- Login files of other tools (`~/.claude` or `CLAUDE_CONFIG_DIR`, `~/.codex` or `CODEX_HOME`, OpenCode's `auth.json`) are only **read**, never changed. The *Sign in* buttons start the official CLIs, which write their own login files.
 - Keys you enter are stored in the **Windows Credential Manager** and are only sent to the provider they belong to, over HTTPS, without following redirects.
 - ManaTray only sends **read requests** to the providers' usage, account and subscription endpoints it needs for the display. It sends no prompts, collects no telemetry and talks to no other servers. Whether a usage query is free of charge is documented by most providers; for ElevenLabs it is not explicitly documented.
 
@@ -203,11 +229,11 @@ manatray --version / --help
 <details>
 <summary><b>Uninstalling completely</b></summary>
 
-Uninstall via *Settings → Apps*. Some data is kept on purpose; to remove everything:
+Uninstall via *Settings → Apps*. The program, its shortcuts and the autostart entry are always removed.
 
-- turn off *Start with Windows* in the tray menu **before** uninstalling (otherwise remove the `ManaTray` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`),
-- delete `%APPDATA%\ManaTray` (configuration, panel position) and `%LOCALAPPDATA%\io.github.flamedev96.manatray` (panel data),
-- in *Credential Manager → Windows Credentials → Generic Credentials* remove the entries ending in `.ManaTray`.
+Tick **"Also delete settings and saved keys"** in the uninstaller to remove everything else, too: `%APPDATA%\ManaTray` (configuration, panel position), `%LOCALAPPDATA%\io.github.flamedev96.manatray` (panel data) and ManaTray's entries in the Windows Credential Manager. Without the tick they are kept, e.g. for reinstalling. The logins of Claude Code, Codex and the other CLIs are never touched.
+
+Silent uninstall (e.g. winget) keeps the data as well; `uninstall.exe /S /DELETEAPPDATA` removes it.
 </details>
 
 ## ✍️ Code signing policy

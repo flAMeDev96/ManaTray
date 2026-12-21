@@ -161,14 +161,56 @@ pub fn format_number(value: f64) -> String {
     out
 }
 
+/// Amount of money, e.g. "4,20 USD" (German) or "4.20 USD". The currency comes
+/// from the server: only a plain three-letter code is accepted, otherwise USD.
+pub fn format_money(value: f64, currency: Option<&str>) -> String {
+    let code = currency
+        .map(str::trim)
+        .filter(|c| c.len() == 3 && c.chars().all(|ch| ch.is_ascii_alphabetic()))
+        .map_or_else(|| "USD".to_string(), str::to_ascii_uppercase);
+    // Tiny negative values would otherwise be printed as "-0.00".
+    let value = if value.abs() < 0.005 { 0.0 } else { value };
+    let mut text = format!("{value:.2}");
+    if crate::i18n::current() == crate::i18n::Lang::De {
+        text = text.replace('.', ",");
+    }
+    format!("{text} {code}")
+}
+
+/// A number that may arrive as a JSON number or as text ("110.00").
+pub fn number(value: &serde_json::Value) -> Option<f64> {
+    let n = match value {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(text) => text.trim().parse().ok()?,
+        _ => return None,
+    };
+    // `is_finite` also sorts out the texts "NaN" and "inf", which Rust would accept.
+    Some(n).filter(|n: &f64| n.is_finite())
+}
+
+/// For optional extras in a response: if the field has an unexpected format it
+/// counts as missing instead of making the whole response unreadable.
+/// Used as `#[serde(default, deserialize_with = "lenient")]`.
+pub fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    use serde::Deserialize;
+    // Read as untyped JSON first (always works), then try the real type.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// Credential prefixes belonging to other providers. If pasted into the wrong
 /// field by mistake, they would otherwise be sent to the wrong server.
-const FOREIGN_PREFIXES: [&str; 13] = [
+const FOREIGN_PREFIXES: [&str; 14] = [
     "hf_",      // Hugging Face
     "sk-ant-",  // Anthropic / claude.ai
     "sk-cp-",   // MiniMax M Plan
     "sk-api-",  // MiniMax Pay-as-you-go
     "sk-proj-", // OpenAI project keys
+    "sk-or-",   // OpenRouter
     "sk-",      // OpenAI and others
     "sk_",      // ElevenLabs
     "ghp_",     // GitHub (classic)
@@ -261,6 +303,27 @@ mod tests {
         assert_eq!(remaining_from_used_percent(8.0), Some(0.92));
         assert_eq!(remaining_from_used_percent(130.0), Some(0.0));
         assert_eq!(remaining_from_used_percent(f64::NAN), None);
+    }
+
+    #[test]
+    fn money_and_lenient_fields() {
+        assert_eq!(format_money(4.2, Some("usd")), "4,20 USD");
+        assert_eq!(format_money(-0.001, None), "0,00 USD");
+        assert_eq!(format_money(1.0, Some("<b>")), "1,00 USD");
+        assert_eq!(number(&serde_json::json!("110.50")), Some(110.5));
+        assert_eq!(number(&serde_json::json!(3)), Some(3.0));
+        assert_eq!(number(&serde_json::json!("NaN")), None);
+
+        #[derive(serde::Deserialize)]
+        struct Outer {
+            #[serde(default, deserialize_with = "lenient")]
+            inner: Option<Vec<u32>>,
+        }
+        let parse = |json: &str| serde_json::from_str::<Outer>(json).unwrap().inner;
+        assert_eq!(parse(r#"{"inner": [1, 2]}"#), Some(vec![1, 2]));
+        assert_eq!(parse(r#"{"inner": {"changed": true}}"#), None);
+        assert_eq!(parse(r#"{"inner": null}"#), None);
+        assert_eq!(parse("{}"), None);
     }
 
     #[test]

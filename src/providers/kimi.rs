@@ -26,8 +26,9 @@
 //!   numeric string; remaining = `1.0 - used_ratio`, clamped to `0.0..=1.0`) and
 //!   `reset_time` (RFC 3339 timestamp, possibly with nanoseconds; unparseable values
 //!   are ignored).
-//! - An optional `boosterWallet` object (as well as `goods_version`) is intentionally
-//!   ignored.
+//! - Optional `boosterWallet`: bought credit for usage beyond the plan.
+//!   `balance` (`type` "BOOSTER") has `amount` and `amountLeft` in millionths of a
+//!   cent; the currency is in `monthlyChargeLimit` / `monthlyUsed`.
 //! - Errors: 401 = key invalid/expired, 404 = usage not available for this plan,
 //!   403/429/others via `check_status`, missing/empty `usages` =
 //!   error ("no usage data (Kimi Code plan active?)").
@@ -42,7 +43,7 @@ use super::common;
 use super::common::{check_status, load_key, parse_time, unreachable, validate_api_key_allowing};
 use super::{Provider, http_client, read_json_limited};
 use crate::config::Config;
-use crate::model::{ProviderUsage, UsageWindow};
+use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
 /// Kimi Code API key entered in the sign-in menu (Credential Manager).
@@ -152,13 +153,80 @@ fn check_response_status(status: StatusCode, host: &str) -> Result<()> {
 // Response format (per Kimi Code CLI: packages/account/src/managed-usage.ts)
 // ---------------------------------------------------------------------------
 
-/// An optional `boosterWallet` object (as well as `goods_version`) exists in
-/// the response, but is intentionally ignored here – serde skips unlisted
-/// fields automatically.
 #[derive(Deserialize)]
 struct UsageResponse {
     #[serde(default)]
     usages: Option<Usages>,
+    #[serde(
+        default,
+        rename = "boosterWallet",
+        deserialize_with = "common::lenient"
+    )]
+    booster_wallet: Option<BoosterWallet>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoosterWallet {
+    balance: Option<BoosterBalance>,
+    monthly_charge_limit: Option<Money>,
+    monthly_used: Option<Money>,
+    #[serde(default)]
+    monthly_charge_limit_enabled: bool,
+}
+
+/// Numbers may arrive as text, hence `Value`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoosterBalance {
+    /// `type` is a reserved word in Rust, so the field needs another name.
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    amount: Option<Value>,
+    amount_left: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Money {
+    price_in_cents: Option<Value>,
+    currency: Option<String>,
+}
+
+impl BoosterWallet {
+    fn into_extra(self) -> Option<ExtraUsage> {
+        // Millionths of a cent -> whole currency units.
+        const UNIT: f64 = 1_000_000.0 * 100.0;
+        let balance = self
+            .balance
+            .filter(|b| b.kind.as_deref() == Some("BOOSTER"))?;
+        let total = common::number(balance.amount.as_ref()?).filter(|a| *a > 0.0)?;
+        let left = common::number(balance.amount_left.as_ref()?)?.clamp(0.0, total);
+
+        let cents = |money: &Option<Money>| {
+            common::number(money.as_ref()?.price_in_cents.as_ref()?).filter(|c| *c >= 0.0)
+        };
+        let monthly_cap_reached = self.monthly_charge_limit_enabled
+            && matches!(
+                (cents(&self.monthly_used), cents(&self.monthly_charge_limit)),
+                (Some(used), Some(limit)) if used >= limit
+            );
+        let currency = [&self.monthly_charge_limit, &self.monthly_used]
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.currency.as_deref())
+            .find(|c| !c.is_empty());
+        Some(ExtraUsage {
+            active: left > 0.0 && !monthly_cap_reached,
+            remaining_fraction: common::remaining_from_used_ratio(1.0 - left / total),
+            detail: tr!(
+                "{} von {} übrig",
+                "{} of {} left",
+                common::format_money(left / UNIT, currency),
+                common::format_money(total / UNIT, currency)
+            ),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -191,6 +259,7 @@ impl LimitWindow {
             remaining_fraction: remaining_from_used_ratio(self.used_ratio.as_ref()),
             resets_at: self.reset_time.as_deref().and_then(parse_time),
             detail: None,
+            amount: None,
             collapsed: false,
         }
     }
@@ -232,7 +301,7 @@ impl UsageResponse {
         }
 
         Ok(ProviderUsage {
-            extra: None,
+            extra: self.booster_wallet.and_then(BoosterWallet::into_extra),
             plan: None,
             source: Some("Kimi Code API".to_string()),
             windows,
@@ -349,8 +418,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_windows_and_booster_wallet_ignored() {
-        // Only two windows present, plus optional `boosterWallet` object.
+    fn missing_windows_and_unexpected_booster_wallet() {
+        // Only two windows present, plus a `boosterWallet` in an unknown format.
         let json = r#"{
             "goods_version": 2,
             "boosterWallet": {"balance": 500, "currency": "CNY"},
@@ -484,5 +553,26 @@ mod tests {
         assert!(validate_key("kurz").is_err());
         assert!(validate_key("kimi 0123456789").is_err());
         assert!(validate_key("kimi;0123456789").is_err());
+    }
+
+    #[test]
+    fn booster_wallet_as_extra_usage() {
+        let usage = |cap: &str| {
+            parse(&format!(
+                r#"{{"usages": {{"limit_5h": {{"used_ratio": 1}}}}, "boosterWallet": {{
+                    "balance": {{"type": "BOOSTER", "amount": "2000000000", "amountLeft": 500000000}},
+                    "monthlyChargeLimitEnabled": {cap},
+                    "monthlyChargeLimit": {{"priceInCents": "1000", "currency": "CNY"}},
+                    "monthlyUsed": {{"priceInCents": 1000, "currency": "CNY"}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let open = usage("false");
+        assert!(open.runs_on_extra());
+        let extra = open.extra.unwrap();
+        assert_eq!(extra.remaining_fraction, Some(0.25));
+        assert_eq!(extra.detail, "5,00 CNY von 20,00 CNY übrig");
+        // Monthly spending cap reached: credit left, but not usable.
+        assert!(!usage("true").runs_on_extra());
     }
 }

@@ -218,6 +218,7 @@ impl BudgetDetail {
                 .and_then(remaining_from_used_percent),
             resets_at: self.reset_at.as_deref().and_then(parse_time),
             detail: Some(detail),
+            amount: None,
             collapsed: false,
         }]
     }
@@ -244,6 +245,7 @@ impl BudgetWindow {
                 .and_then(remaining_from_used_percent),
             resets_at: self.resets_at.as_deref().and_then(parse_time),
             detail,
+            amount: None,
             collapsed: false,
         }
     }

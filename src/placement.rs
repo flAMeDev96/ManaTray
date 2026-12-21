@@ -56,7 +56,7 @@ const NORMAL: Size = Size {
     height: 600.0,
 };
 const COMPACT: Size = Size {
-    width: 320.0,
+    width: 340.0,
     height: 380.0,
 };
 /// Smallest size (as in tauri.conf.json) and a sane upper limit for the file.

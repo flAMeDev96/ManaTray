@@ -204,6 +204,7 @@ impl UsageResponse {
                 remaining_fraction: None,
                 resets_at: None,
                 detail: Some(trs!("kein Limit", "no limit").to_string()),
+                amount: None,
                 collapsed: false,
             }]
         } else {
@@ -250,6 +251,7 @@ fn build_window(
         remaining_fraction,
         resets_at: end_time.and_then(from_millis),
         detail: None,
+        amount: None,
         collapsed: false,
     })
 }

@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use super::{NotConfigured, Provider, http_client, read_json_limited};
 use crate::config::Config;
-use crate::model::{ProviderUsage, UsageWindow};
+use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
 use crate::secrets::is_header_safe;
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -616,6 +616,46 @@ struct UsageResponse {
     account_id: Option<String>,
     plan_type: Option<String>,
     rate_limit: Option<RateLimit>,
+    #[serde(default, deserialize_with = "super::common::lenient")]
+    credits: Option<Credits>,
+}
+
+/// Bought credits that take over once the included limits are used up.
+/// Format verified with a live response in Dec 2026 (`balance` is text, "0").
+#[derive(Deserialize)]
+struct Credits {
+    #[serde(default)]
+    unlimited: bool,
+    balance: Option<serde_json::Value>,
+    #[serde(default)]
+    overage_limit_reached: bool,
+}
+
+impl Credits {
+    /// `None` without credits: then there is nothing to show.
+    fn into_extra(self) -> Option<ExtraUsage> {
+        let balance = self
+            .balance
+            .as_ref()
+            .and_then(super::common::number)
+            .filter(|b| *b > 0.0);
+        let detail = match balance {
+            _ if self.unlimited => trs!("Credits unbegrenzt", "unlimited credits").to_string(),
+            // Less than one credit would be rounded to "0".
+            Some(b) if b < 1.0 => trs!("< 1 Credit übrig", "< 1 credit left").to_string(),
+            Some(b) => tr!(
+                "{} Credits übrig",
+                "{} credits left",
+                super::common::format_number(b)
+            ),
+            None => return None,
+        };
+        Some(ExtraUsage {
+            active: !self.overage_limit_reached,
+            remaining_fraction: None,
+            detail,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -654,6 +694,7 @@ impl UsageResponse {
                         .and_then(super::common::remaining_from_used_percent),
                     resets_at: w.reset_at.and_then(super::common::from_secs),
                     detail: None,
+                    amount: None,
                     collapsed: false,
                 };
                 (seconds, window)
@@ -670,7 +711,7 @@ impl UsageResponse {
         windows.sort_by_key(|(seconds, _)| if *seconds > 0 { *seconds } else { i64::MAX });
 
         Ok(ProviderUsage {
-            extra: None,
+            extra: self.credits.and_then(Credits::into_extra),
             plan: self.plan_type.as_deref().and_then(plan_name),
             source: Some(trs!("Codex-Anmeldung", "Codex login").to_string()),
             windows: windows.into_iter().map(|(_, w)| w).collect(),
@@ -909,5 +950,26 @@ mod tests {
         assert_eq!(window_label(90_000), "1 Tag");
         assert_eq!(window_label(172_800), "2 Tage");
         assert_eq!(plan_name("team").as_deref(), Some("Business"));
+    }
+
+    #[test]
+    fn credits_after_the_included_limits() {
+        let usage = |credits: &str| {
+            parse(&format!(
+                r#"{{"rate_limit": {{"primary_window": {{"used_percent": 100, "limit_window_seconds": 18000}}}},
+                    "credits": {credits}}}"#
+            ))
+            .unwrap()
+        };
+        let some = usage(r#"{"has_credits": true, "unlimited": false, "balance": "1250.4"}"#);
+        assert!(some.runs_on_extra());
+        assert_eq!(some.extra.unwrap().detail, "1.250 Credits übrig");
+        assert!(usage(r#"{"unlimited": true, "balance": null}"#).runs_on_extra());
+        let blocked = usage(r#"{"balance": 5, "overage_limit_reached": true}"#);
+        assert!(!blocked.runs_on_extra() && blocked.extra.is_some());
+        // Live response of an account without credits; changed format.
+        let none = usage(r#"{"balance": "0", "has_credits": false, "unlimited": false}"#);
+        assert!(none.extra.is_none());
+        assert!(usage(r#""neu""#).extra.is_none());
     }
 }

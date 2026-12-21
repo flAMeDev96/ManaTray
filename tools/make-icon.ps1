@@ -5,7 +5,7 @@
 # the tile (-Crop: x y width height in pixels of the source) and make the corners
 # transparent with our own rounding.
 #
-# The tray icon itself is drawn at runtime in Rust (pie chart based on quota).
+# The tray icon itself is drawn at runtime in Rust (segmented ring, src/tray.rs).
 # Usage:  pwsh tools/make-icon.ps1
 
 param(
@@ -69,6 +69,8 @@ foreach ($s in $sizes) { $pngs[$s] = New-IconPng $s }
 $src.Dispose()
 
 [System.IO.File]::WriteAllBytes((Join-Path $iconDir 'icon.png'), $pngs[256])
+# Panel header (shown at 34 px, so 128 px stays sharp up to 300 % scaling)
+[System.IO.File]::WriteAllBytes((Join-Path $root 'ui/icon.png'), $pngs[128])
 
 # ICO file with embedded PNGs (supported since Windows Vista)
 $ms = New-Object System.IO.MemoryStream

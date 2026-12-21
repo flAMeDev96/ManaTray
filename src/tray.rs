@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use tauri::image::Image;
 
-use crate::model::{ProviderSnapshot, Snapshot, format_percent, format_reset};
+use crate::model::{ProviderSnapshot, Snapshot, format_reset};
 
 /// What the icon shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,20 +248,24 @@ pub fn tooltip(snapshot: &Snapshot) -> String {
         .filter(|p| p.configured != Some(false))
     {
         let lowest = p.usage.as_ref().and_then(|u| u.lowest());
+        // Balance without a percentage (e.g. DeepSeek).
+        let amount = p
+            .usage
+            .as_ref()
+            .and_then(|u| u.windows.iter().find_map(|w| w.amount.as_ref()));
         // Put entries without a known value (error, loading) last: 2.0 is above any fraction.
         let sort_key = lowest.and_then(|w| w.remaining_fraction).unwrap_or(2.0);
         let line = match lowest {
             Some(w) => {
-                let mut text = format!(
-                    "{}: {}",
-                    p.display_name,
-                    format_percent(w.remaining_fraction)
-                );
+                let mut text = format!("{}: {}", p.display_name, w.value_text());
                 if let Some(group) = &w.group {
                     text.push_str(&format!(" {group}"));
                 }
                 if let Some(at) = w.resets_at {
                     text.push_str(&format!(", {}", format_reset(at, now)));
+                }
+                if p.usage.as_ref().is_some_and(|u| u.runs_on_extra()) {
+                    text.push_str(trs!(" (Extra-Nutzung aktiv)", " (extra usage active)"));
                 }
                 // Clearly mark stale values after an error.
                 if p.error.is_some() {
@@ -271,7 +275,10 @@ pub fn tooltip(snapshot: &Snapshot) -> String {
             }
             None if p.error.is_some() => tr!("{}: Fehler", "{}: error", p.display_name),
             // Loaded, but no window with a percentage (e.g. Copilot without a plan).
-            None if p.usage.is_some() => tr!("{}: unbekannt", "{}: unknown", p.display_name),
+            None if p.usage.is_some() => match amount {
+                Some(amount) => format!("{}: {amount}", p.display_name),
+                None => tr!("{}: unbekannt", "{}: unknown", p.display_name),
+            },
             None => format!("{}: …", p.display_name),
         };
         lines.push((sort_key, line));
@@ -309,6 +316,7 @@ mod tests {
                     remaining_fraction: Some(fraction),
                     resets_at: None,
                     detail: None,
+                    amount: None,
                     collapsed: false,
                 }],
             }),

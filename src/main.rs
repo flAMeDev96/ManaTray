@@ -7,6 +7,7 @@
 mod i18n;
 
 mod app;
+mod cleanup;
 mod cli;
 mod config;
 mod login;
@@ -28,6 +29,9 @@ fn main() {
     }
     if has("--version") || has("-V") {
         std::process::exit(cli::print_version());
+    }
+    if has("--remove-all-data") {
+        std::process::exit(cleanup::run());
     }
     if has("--once") {
         std::process::exit(cli::run_once());

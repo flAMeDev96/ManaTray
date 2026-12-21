@@ -231,6 +231,7 @@ impl AccountData {
             // The endpoint does not provide a date for the next credit grant.
             resets_at: None,
             detail: Some(detail),
+            amount: None,
             collapsed: false,
         };
 

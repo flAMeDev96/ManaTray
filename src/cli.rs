@@ -5,7 +5,7 @@
 use chrono::Utc;
 
 use crate::config;
-use crate::model::{UsageWindow, format_local, format_percent, format_reset};
+use crate::model::{UsageWindow, format_local, format_reset};
 use crate::providers;
 use crate::state::AppState;
 
@@ -24,6 +24,7 @@ Aufruf:
   manatray --show                      startet mit geöffnetem Panel (bleibt offen)
   manatray --once                      gibt alle Werte einmal aus (Exit-Code 1 bei Fehlern)
   manatray --list-chatgpt-workspaces   listet die Workspaces der Codex-Anmeldungen
+  manatray --remove-all-data           löscht Einstellungen und gespeicherte Schlüssel
   manatray --version                   zeigt die Version
   manatray --help                      zeigt diese Hilfe",
             "Shows the remaining quota of your AI subscriptions in the Windows tray.
@@ -33,6 +34,7 @@ Usage:
   manatray --show                      starts with the panel open (stays open)
   manatray --once                      prints all values once (exit code 1 on errors)
   manatray --list-chatgpt-workspaces   lists the workspaces of your Codex logins
+  manatray --remove-all-data           deletes settings and saved keys
   manatray --version                   prints the version
   manatray --help                      prints this help"
         )
@@ -116,13 +118,17 @@ pub fn run_once() -> i32 {
                 None => String::new(),
             };
             // `{label:<width$}`: left-align and pad to `width` characters.
-            println!(
-                "  {label:<width$} {:>9}  {reset}",
-                format_percent(w.remaining_fraction)
-            );
+            println!("  {label:<width$} {:>9}  {reset}", w.value_text());
             if let Some(detail) = &w.detail {
                 println!("  {:<width$} {detail}", "");
             }
+        }
+        if let Some(extra) = &usage.extra {
+            println!(
+                "  {:<width$} {}",
+                trs!("Extra-Nutzung", "Extra usage"),
+                extra.detail
+            );
         }
     }
     if !not_configured.is_empty() {
@@ -269,7 +275,7 @@ fn toml_string(text: &str) -> String {
 /// In release builds the app is a pure GUI application without a console.
 /// Attach to the parent terminal's console so `--once` can still write to it.
 /// Debug builds already have a console.
-fn attach_parent_console() {
+pub fn attach_parent_console() {
     #[cfg(all(windows, not(debug_assertions)))]
     // `unsafe`: calling a Windows C API whose invariants the compiler cannot verify.
     unsafe {

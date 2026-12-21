@@ -161,6 +161,7 @@ impl SubscriptionResponse {
                 remaining_fraction,
                 resets_at: self.next_character_count_reset_unix.and_then(from_secs),
                 detail: Some(detail),
+                amount: None,
                 collapsed: false,
             }],
         }

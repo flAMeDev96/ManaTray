@@ -25,6 +25,9 @@ const AUTH_PROVIDERS = [
   { kind: "mistral", title: "Mistral (Vibe / API)", hints: ["auth.mistral"], action: "page" },
   { kind: "elevenlabs", title: "ElevenLabs", hints: ["auth.elevenlabs"], action: "page" },
   { kind: "deepl", title: "DeepL API", hints: ["auth.deepl"], action: "page" },
+  { kind: "opencode", title: "OpenCode Go", hints: ["auth.opencode"], action: "page" },
+  { kind: "openrouter", title: "OpenRouter", hints: ["auth.openrouter"], placeholder: "sk-or-…", action: "page" },
+  { kind: "deepseek", title: "DeepSeek API", hints: ["auth.deepseek"], placeholder: "sk-…", action: "page" },
 ];
 
 /** A collapsible sign-in card. Text nodes only get i18n keys;
@@ -161,6 +164,7 @@ function showSettings(show) {
   mainView.hidden = show;
   settingsToggle.setAttribute("aria-pressed", String(show));
   viewTitle.textContent = show ? t("settings") : "ManaTray";
+  if (show) updateAutostart();
 }
 
 settingsToggle.addEventListener("click", () => showSettings(settingsView.hidden));
@@ -192,6 +196,70 @@ pinToggle.addEventListener("click", () => invoke("set_pinned", { pinned: !pinned
 listen("panel-pinned", (event) => showPinned(event.payload));
 invoke("get_pinned").then((value) => {
   if (!pinKnown) showPinned(value);
+});
+
+// ---------------------------------------------------------------------------
+// View: normal cards or compact (one line per quota). Rust stores the choice,
+// because each view has its own window size; here it is just a class on <html>.
+// ---------------------------------------------------------------------------
+
+const compactToggle = document.getElementById("compact-toggle");
+const viewRadios = [...document.querySelectorAll('input[name="view"]')];
+
+function showCompact(value) {
+  document.documentElement.classList.toggle("compact", value);
+  compactToggle.setAttribute("aria-pressed", String(value));
+  for (const radio of viewRadios) radio.checked = (radio.value === "compact") === value;
+}
+
+function setCompact(value) {
+  showCompact(value);
+  invoke("set_compact", { compact: value });
+}
+
+compactToggle.addEventListener("click", () =>
+  setCompact(!document.documentElement.classList.contains("compact")),
+);
+for (const radio of viewRadios) {
+  radio.addEventListener("change", () => setCompact(radio.value === "compact"));
+}
+invoke("get_compact").then(showCompact);
+
+// ---------------------------------------------------------------------------
+// Start with Windows. The checkbox always shows what is actually in effect;
+// the tray menu has the same switch (Rust emits "autostart-changed").
+// ---------------------------------------------------------------------------
+
+const autostartBox = document.getElementById("autostart");
+const autostartNote = document.getElementById("autostart-note");
+
+function showAutostartNote(text) {
+  autostartNote.textContent = text ?? "";
+  autostartNote.hidden = !text;
+}
+
+/** Re-read when opening the settings: it can also be changed in Windows. */
+async function updateAutostart() {
+  const { enabled, available } = await invoke("get_autostart");
+  autostartBox.checked = enabled;
+  autostartBox.disabled = !available;
+  showAutostartNote(available ? null : t("autostart.debug"));
+}
+
+autostartBox.addEventListener("change", async () => {
+  showAutostartNote(null);
+  try {
+    await invoke("set_autostart", { enabled: autostartBox.checked });
+  } catch (err) {
+    showAutostartNote(String(err));
+  }
+});
+listen("autostart-changed", (event) => (autostartBox.checked = event.payload));
+// Failed from the tray menu: show the message in the settings.
+listen("autostart-error", async (event) => {
+  showSettings(true);
+  await updateAutostart();
+  showAutostartNote(event.payload);
 });
 
 // Dragging the title bar (not the buttons): Rust starts moving the window.
@@ -496,6 +564,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_ICONS = new Set([
   "claude", "antigravity", "magnific", "chatgpt",
   "copilot", "zai", "minimax", "kimi", "mistral", "elevenlabs", "deepl",
+  "grok", "muse", "opencode", "openrouter", "deepseek",
 ]);
 const TEXT_ICONS = { huggingface: "🤗" };
 
@@ -512,14 +581,32 @@ function renderIcon(target, provider) {
   }
 }
 
+/** Time left until `iso`, split into days, hours, minutes. */
+function timeLeft(iso) {
+  const seconds = Math.floor((new Date(iso) - Date.now()) / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return {
+    seconds,
+    d: Math.floor(minutes / 1440),
+    h: Math.floor((minutes % 1440) / 60),
+    m: minutes % 60,
+  };
+}
+
+/** Countdown for the compact view, e.g. "3:15 h". */
+function shortReset(iso) {
+  const { seconds, d, h, m } = timeLeft(iso);
+  if (Number.isNaN(seconds)) return "";
+  if (seconds <= 0) return t("short.due");
+  if (d > 0) return t("short.days", { d, h });
+  if (h > 0) return t("short.hours", { h, mm: String(m).padStart(2, "0") });
+  return t("short.minutes", { m: Math.max(m, 1) });
+}
+
 // Same logic as `format_reset` in src/model.rs.
 function resetText(iso) {
-  const seconds = Math.floor((new Date(iso) - Date.now()) / 1000);
+  const { seconds, d, h, m } = timeLeft(iso);
   if (seconds <= 0) return t("reset.due");
-  const minutes = Math.floor(seconds / 60);
-  const d = Math.floor(minutes / 1440);
-  const h = Math.floor((minutes % 1440) / 60);
-  const m = minutes % 60;
   if (d > 0) return t("reset.days", { d, h });
   if (h > 0) return t("reset.hours", { h, m });
   if (m > 0) return t("reset.minutes", { m });
@@ -558,9 +645,17 @@ function renderWindow(w) {
   row.append(el("span", "label", w.label));
   const known = w.remaining_fraction !== null;
   const lvl = known ? level(w.remaining_fraction) : null;
-  const percent = el("span", "percent", known ? `${Math.round(w.remaining_fraction * 100)} %` : t("unknown"));
+  // A fixed amount (prepaid balance, "12.40 USD") replaces percentage and bar.
+  const percent = el(
+    "span",
+    "percent",
+    w.amount ?? (known ? `${Math.round(w.remaining_fraction * 100)} %` : t("unknown")),
+  );
   if (lvl && lvl !== "ok") percent.classList.add(`level-${lvl}-text`);
-  row.append(percent);
+  // Only visible in the compact view, which has no line of its own for the reset.
+  const short = el("span", "short-reset", w.resets_at ? shortReset(w.resets_at) : "");
+  if (w.resets_at) short.dataset.shortReset = w.resets_at;
+  row.append(percent, short);
 
   const bar = el("div", known ? "bar" : "bar unknown");
   if (known) {
@@ -568,7 +663,9 @@ function renderWindow(w) {
     fill.style.width = `${(w.remaining_fraction * 100).toFixed(1)}%`;
     bar.append(fill);
   }
-  box.append(row, bar);
+  box.append(row);
+  if (w.amount) box.classList.add("no-bar");
+  else box.append(bar);
   // Extra detail (e.g. "180 of 300 s left") and reset time on one line.
   const info = [w.detail, w.resets_at ? formatReset(w.resets_at) : null].filter(Boolean);
   if (info.length) {
@@ -579,7 +676,27 @@ function renderWindow(w) {
       reset.dataset.detail = w.detail ?? "";
     }
     box.append(reset);
+    box.title = reset.textContent; // tooltip for the compact view
   }
+  return box;
+}
+
+/** Usage beyond the included quota (bought credits, pay-as-you-go): its own
+ *  line, with a bar if a limit or total is known. */
+function renderExtra(extra, inUse) {
+  const hasTotal = extra.remaining_fraction !== null;
+  const box = renderWindow({
+    label: t("extra.label"),
+    remaining_fraction: extra.remaining_fraction,
+    resets_at: null,
+    // No total, so no percentage: show the text in its place.
+    amount: hasTotal ? null : extra.detail,
+    detail: [hasTotal ? extra.detail : null, inUse ? t("extra.inUse") : null]
+      .filter(Boolean)
+      .join(" · "),
+  });
+  box.classList.add("extra");
+  box.classList.toggle("in-use", inUse);
   return box;
 }
 
@@ -654,6 +771,18 @@ function renderCard(p) {
     groupsEl.append(g);
   }
 
+  const windows = p.usage?.windows ?? [];
+  if (p.usage?.extra) {
+    // Same rule as `runs_on_extra` in src/model.rs.
+    const inUse = p.usage.extra.active && windows.some((w) => w.remaining_fraction === 0);
+    const g = el("div", "group");
+    g.append(renderExtra(p.usage.extra, inUse));
+    groupsEl.append(g);
+  }
+  // A single quota fits on one line with the provider name in the compact view.
+  card.classList.toggle("single", windows.length === 1 && !windows[0].group && !p.usage.extra && !p.error);
+  card.classList.toggle("has-values", windows.length > 0);
+
   const updated = card.querySelector(".updated");
   if (p.updated_at) {
     const source = p.usage?.source ? ` · ${p.usage.source}` : "";
@@ -686,6 +815,7 @@ function applySnapshotSettings() {
   if (window.manaI18n.setLang(snapshot.lang)) {
     makeFormats();
     updatePinLabel();
+    updateAutostart(); // its note is translated, too
     if (!settingsView.hidden) viewTitle.textContent = t("settings");
     // Re-query "saved / not saved" so it appears in the new language.
     statusChecked.clear();
@@ -862,6 +992,10 @@ function refreshCountdowns() {
   for (const reset of cardsEl.querySelectorAll(".reset[data-resets-at]")) {
     const parts = [reset.dataset.detail, formatReset(reset.dataset.resetsAt)].filter(Boolean);
     reset.textContent = parts.join(" · ");
+    reset.parentElement.title = reset.textContent;
+  }
+  for (const short of cardsEl.querySelectorAll("[data-short-reset]")) {
+    short.textContent = shortReset(short.dataset.shortReset);
   }
 }
 setInterval(refreshCountdowns, 30_000);

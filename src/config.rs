@@ -157,6 +157,24 @@ enabled = true
 [providers.deepl]
 enabled = true
 
+[providers.grok]
+# Grok-Abo über die Grok CLI (grok login)
+enabled = true
+
+[providers.muse]
+# Muse Code über die Muse CLI (muse login)
+enabled = true
+
+[providers.opencode]
+# OpenCode Go; Key im Panel oder aus der Anmeldung der OpenCode CLI
+enabled = true
+
+[providers.openrouter]
+enabled = true
+
+[providers.deepseek]
+enabled = true
+
 [providers.chatgpt]
 # ChatGPT-Abo über die Anmeldung der Codex CLI (codex login)
 enabled = true
@@ -225,6 +243,24 @@ enabled = true
 enabled = true
 
 [providers.deepl]
+enabled = true
+
+[providers.grok]
+# Grok subscription via the Grok CLI (grok login)
+enabled = true
+
+[providers.muse]
+# Muse Code via the Muse CLI (muse login)
+enabled = true
+
+[providers.opencode]
+# OpenCode Go; key from the panel or from the OpenCode CLI login
+enabled = true
+
+[providers.openrouter]
+enabled = true
+
+[providers.deepseek]
 enabled = true
 
 [providers.chatgpt]

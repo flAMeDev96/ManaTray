@@ -153,6 +153,7 @@ impl UsageResponse {
             // Free does not report a date; don't guess (the period starts on the signup date).
             resets_at,
             detail: Some(detail),
+            amount: None,
             collapsed: false,
         }];
 
@@ -176,6 +177,7 @@ impl UsageResponse {
                     format_number((l - u).max(0.0)),
                     format_number(l)
                 )),
+                amount: None,
                 collapsed: false,
             });
         }

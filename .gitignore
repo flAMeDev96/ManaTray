@@ -9,3 +9,6 @@
 /tools/icon-preview-*.html
 /tools/icon-sheet.ps1
 /design/
+
+# Local tool settings
+/.claude/

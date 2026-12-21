@@ -204,6 +204,7 @@ impl LimitItem {
             remaining_fraction: self.percentage.and_then(remaining_from_used_percent),
             resets_at: self.next_reset_time.and_then(from_millis),
             detail,
+            amount: None,
             collapsed: false,
         }
     }

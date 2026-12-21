@@ -86,12 +86,38 @@
       <circle cx="15.5" cy="8.5" r="1.5" fill="currentColor"/>
       <circle cx="12" cy="13.5" r="1.5" fill="currentColor"/>
     </symbol>
+    <!-- Grok: ring crossed by a slash -->
+    <symbol id="icon-grok" viewBox="0 0 24 24">
+      <path d="M16.5 6.2A7.5 7.5 0 0 0 5.6 16.4M8.2 18.3A7.5 7.5 0 0 0 18.9 9.2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M21 3L3.5 21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+    </symbol>
+    <!-- Muse Code: quill between code brackets -->
+    <symbol id="icon-muse" viewBox="0 0 24 24">
+      <path d="M6.5 7L2 12l4.5 5M17.5 7L22 12l-4.5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M14.8 4C10.5 7 9.2 11.5 9.2 16.5L9 20M14.8 4C15.8 9 13.5 13 9.2 16.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <!-- OpenCode: terminal block with cursor -->
+    <symbol id="icon-opencode" viewBox="0 0 24 24">
+      <path d="M4 3h16v18H4Z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="M9 11h6v5.5H9Z" fill="currentColor"/>
+    </symbol>
+    <!-- OpenRouter: one path splitting into two -->
+    <symbol id="icon-openrouter" viewBox="0 0 24 24">
+      <path d="M2 12h4C11 12 11 6 16 6h2M6 12c5 0 5 6 10 6h2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M17 2.5L22.5 6L17 9.5ZM17 14.5L22.5 18L17 21.5Z" fill="currentColor"/>
+    </symbol>
+    <!-- DeepSeek: fluke of a diving whale above the water line -->
+    <symbol id="icon-deepseek" viewBox="0 0 24 24">
+      <path d="M12 16C12 11 10 8.5 3 6C6.5 3.5 10.5 4.5 12 8C13.5 4.5 17.5 3.5 21 6C14 8.5 12 11 12 16Z" fill="currentColor"/>
+      <path d="M3 19c2-1.8 4-1.8 6 0s4 1.8 6 0s4-1.8 6 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    </symbol>
   </svg>
 
   <!-- Title bar: drag the panel from here (main.js notifies Rust when dragging starts,
        excluding the buttons). Afterwards it stays pinned in place as a widget. -->
   <header id="titlebar">
-    <div>
+    <img id="app-icon" src="icon.png" alt="" draggable="false">
+    <div class="header-text">
       <h1 id="view-title">ManaTray</h1>
       <p id="interval" class="muted"></p>
     </div>
@@ -102,6 +128,14 @@
         <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
           <path d="M9 3h6l-1 5 3 3v2H7v-2l3-3-1-5ZM12 13v8" fill="none" stroke="currentColor"
                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <!-- Compact view: one line per quota. -->
+      <button id="compact-toggle" class="icon-button" type="button"
+              data-i18n-label="compact.toggle" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+          <path d="M4 6h16M4 10h16M4 14h16M4 18h16" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round"/>
         </svg>
       </button>
       <!-- Toggles between main view and settings. -->
@@ -140,6 +174,12 @@
       <label><input type="radio" name="theme" value="dark"> <span data-i18n="theme.dark"></span></label>
     </div>
 
+    <h2 class="section-title" data-i18n="section.view"></h2>
+    <div class="card segmented" role="radiogroup" data-i18n-aria="section.view">
+      <label><input type="radio" name="view" value="normal"> <span data-i18n="view.normal"></span></label>
+      <label><input type="radio" name="view" value="compact"> <span data-i18n="view.compact"></span></label>
+    </div>
+
     <h2 class="section-title" data-i18n="section.language"></h2>
     <!-- Language names intentionally left untranslated so everyone can find their own. -->
     <div class="card segmented" role="radiogroup" data-i18n-aria="section.language">
@@ -148,6 +188,13 @@
       <label><input type="radio" name="language" value="en"> English</label>
     </div>
     <p id="language-error" class="muted hint" hidden></p>
+
+    <h2 class="section-title" data-i18n="section.autostart"></h2>
+    <label class="card switch-row">
+      <span data-i18n="autostart.label"></span>
+      <input id="autostart" type="checkbox" role="switch">
+    </label>
+    <p id="autostart-note" class="muted hint" hidden></p>
 
     <h2 class="section-title" data-i18n="section.order"></h2>
     <div class="card order-hint">

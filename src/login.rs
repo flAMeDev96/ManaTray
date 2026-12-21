@@ -163,6 +163,9 @@ pub fn key_page(kind: &str, config: &Config) -> Option<&'static str> {
         ("mistral", _) => "https://console.mistral.ai/api-keys",
         ("elevenlabs", _) => "https://elevenlabs.io/app/api/api-keys",
         ("deepl", _) => "https://www.deepl.com/your-account/keys",
+        ("opencode", _) => "https://opencode.ai/auth",
+        ("openrouter", _) => "https://openrouter.ai/settings/keys",
+        ("deepseek", _) => "https://platform.deepseek.com/api_keys",
         _ => return None,
     };
     Some(url)
@@ -204,6 +207,9 @@ mod tests {
             "mistral",
             "elevenlabs",
             "deepl",
+            "opencode",
+            "openrouter",
+            "deepseek",
         ] {
             let url = key_page(kind, &cfg).unwrap();
             assert!(url.starts_with("https://"), "{kind}: {url}");

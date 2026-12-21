@@ -3,16 +3,22 @@
 
 mod antigravity;
 mod claude;
+mod cli_tool;
 mod codex;
 mod common;
 mod copilot;
 mod deepl;
+mod deepseek;
 mod elevenlabs;
+mod grok;
 mod huggingface;
 mod kimi;
 mod magnific;
 mod minimax;
 mod mistral;
+mod muse;
+mod opencode;
+mod openrouter;
 mod zai;
 
 use std::sync::Arc;
@@ -70,22 +76,31 @@ pub async fn read_json_limited<T: serde::de::DeserializeOwned>(
         .map_err(|_| anyhow::anyhow!(tr!("Antwort nicht lesbar", "Response unreadable")))
 }
 
+/// All secrets that can be entered in the panel, by provider kind. One list for
+/// entering, reading and removing them (cleanup.rs), so none is forgotten.
+/// `&'static Secret`: these live for the entire program lifetime.
+pub static SECRETS: [(&str, &Secret); 13] = [
+    ("claude", &claude::SECRET),
+    ("huggingface", &huggingface::SECRET),
+    ("magnific", &magnific::SECRET),
+    ("deepl", &deepl::SECRET),
+    ("copilot", &copilot::SECRET),
+    ("zai", &zai::SECRET),
+    ("minimax", &minimax::SECRET),
+    ("kimi", &kimi::SECRET),
+    ("mistral", &mistral::SECRET),
+    ("elevenlabs", &elevenlabs::SECRET),
+    ("opencode", &opencode::SECRET),
+    ("openrouter", &openrouter::SECRET),
+    ("deepseek", &deepseek::SECRET),
+];
+
 /// The panel-editable secret of a provider, if it has one.
-/// `&'static Secret`: these constants live for the entire program lifetime.
-pub fn secret_for(provider_id: &str) -> Option<&'static Secret> {
-    match provider_id {
-        "claude" => Some(&claude::SECRET),
-        "huggingface" => Some(&huggingface::SECRET),
-        "magnific" => Some(&magnific::SECRET),
-        "deepl" => Some(&deepl::SECRET),
-        "copilot" => Some(&copilot::SECRET),
-        "zai" => Some(&zai::SECRET),
-        "minimax" => Some(&minimax::SECRET),
-        "kimi" => Some(&kimi::SECRET),
-        "mistral" => Some(&mistral::SECRET),
-        "elevenlabs" => Some(&elevenlabs::SECRET),
-        _ => None,
-    }
+pub fn secret_for(kind: &str) -> Option<&'static Secret> {
+    SECRETS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, secret)| *secret)
 }
 
 /// A trait is like an interface: it defines which methods a type must implement.
@@ -165,6 +180,11 @@ fn all(config: &Config) -> Vec<Arc<dyn Provider>> {
         Arc::new(mistral::Mistral::default()),
         Arc::new(elevenlabs::ElevenLabs::default()),
         Arc::new(deepl::DeepL::default()),
+        Arc::new(grok::Grok::default()),
+        Arc::new(muse::Muse::default()),
+        Arc::new(opencode::OpenCode::default()),
+        Arc::new(openrouter::OpenRouter::default()),
+        Arc::new(deepseek::DeepSeek::default()),
     ];
     // `extend` appends all items from an iterator; `map` wraps each
     // ChatGPT card in an `Arc<dyn Provider>`.

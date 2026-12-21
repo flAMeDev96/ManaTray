@@ -16,8 +16,9 @@ use chrono::Utc;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
+use super::common::{format_money, lenient};
 use super::{NotConfigured, Provider, http_client, read_json_limited};
-use crate::model::{ProviderUsage, UsageWindow};
+use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
 use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -386,6 +387,51 @@ struct UsageResponse {
     seven_day: Option<LimitWindow>,
     seven_day_opus: Option<LimitWindow>,
     seven_day_sonnet: Option<LimitWindow>,
+    #[serde(default, deserialize_with = "lenient")]
+    extra_usage: Option<ExtraUsageInfo>,
+}
+
+/// Paid usage after the included limits ("extra usage" in the Claude settings).
+/// Amounts are in the smallest unit (cents); `decimal_places` says how many
+/// digits that is. Fields checked against a live response in Dec 2026, but only
+/// with extra usage switched off.
+#[derive(Deserialize)]
+struct ExtraUsageInfo {
+    is_enabled: Option<bool>,
+    monthly_limit: Option<f64>,
+    used_credits: Option<f64>,
+    currency: Option<String>,
+    decimal_places: Option<u32>,
+    spend_limit_reached: Option<bool>,
+}
+
+impl ExtraUsageInfo {
+    /// `None` if extra usage is switched off: then there is nothing to show.
+    fn into_extra(self) -> Option<ExtraUsage> {
+        if self.is_enabled != Some(true) {
+            return None;
+        }
+        // 2 decimal places -> divide by 10^2 = 100.
+        let unit = 10f64.powi(self.decimal_places.unwrap_or(2).min(4) as i32);
+        let amount = |v: Option<f64>| v.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v / unit);
+        let (used, limit) = (amount(self.used_credits), amount(self.monthly_limit));
+        let money = |value| format_money(value, self.currency.as_deref());
+
+        let remaining_fraction = match (used, limit) {
+            (Some(u), Some(l)) if l > 0.0 => super::common::remaining_from_used_ratio(u / l),
+            _ => None,
+        };
+        let detail = match (used, limit) {
+            (Some(u), Some(l)) => tr!("{} von {} genutzt", "{} of {} used", money(u), money(l)),
+            (Some(u), None) => tr!("{} genutzt", "{} used", money(u)),
+            _ => trs!("eingeschaltet", "switched on").to_string(),
+        };
+        Some(ExtraUsage {
+            active: self.spend_limit_reached != Some(true) && remaining_fraction != Some(0.0),
+            remaining_fraction,
+            detail,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -430,6 +476,7 @@ impl UsageResponse {
                     .and_then(super::common::remaining_from_used_percent),
                 resets_at: w.resets_at.as_deref().and_then(super::common::parse_time),
                 detail: None,
+                amount: None,
                 collapsed: false,
             })
         })
@@ -442,7 +489,7 @@ impl UsageResponse {
             ));
         }
         Ok(ProviderUsage {
-            extra: None,
+            extra: self.extra_usage.and_then(ExtraUsageInfo::into_extra),
             plan: None,
             source: None,
             windows,
@@ -567,5 +614,40 @@ mod tests {
             Some("Max 20x")
         );
         assert_eq!(plan_name(None, None), None);
+    }
+
+    #[test]
+    fn extra_usage_in_cents() {
+        let usage = |extra: &str| {
+            let body =
+                format!(r#"{{"five_hour": {{"utilization": 100}}, "extra_usage": {extra}}}"#);
+            serde_json::from_str::<UsageResponse>(&body)
+                .unwrap()
+                .into_usage()
+                .unwrap()
+        };
+        let on = usage(
+            r#"{"is_enabled": true, "monthly_limit": 5000, "used_credits": 1250,
+                "currency": "EUR", "decimal_places": 2, "spend_limit_reached": false}"#,
+        );
+        assert!(on.runs_on_extra());
+        let extra = on.extra.unwrap();
+        assert_eq!(extra.remaining_fraction, Some(0.75));
+        assert_eq!(extra.detail, "12,50 EUR von 50,00 EUR genutzt");
+
+        // Without a limit: only the amount.
+        let open = usage(r#"{"is_enabled": true, "used_credits": 0, "monthly_limit": null}"#);
+        let extra = open.extra.unwrap();
+        assert!(extra.active && extra.remaining_fraction.is_none());
+        assert_eq!(extra.detail, "0,00 USD genutzt");
+
+        // Limit reached: visible, but not usable.
+        let full = usage(r#"{"is_enabled": true, "used_credits": 5000, "monthly_limit": 5000}"#);
+        assert!(!full.runs_on_extra() && full.extra.is_some());
+
+        // Switched off, or a changed format: no line, windows unaffected.
+        for json in [r#"{"is_enabled": false}"#, r#"{"is_enabled": "ja"}"#, "[]"] {
+            assert!(usage(json).extra.is_none(), "{json}");
+        }
     }
 }

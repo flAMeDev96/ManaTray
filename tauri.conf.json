@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ManaTray",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "io.github.flamedev96.manatray",
   "build": {
     "frontendDist": "ui"
@@ -47,6 +47,11 @@
         "headerImage": "icons/installer/header.bmp",
         "sidebarImage": "icons/installer/sidebar.bmp",
         "languages": ["English", "German"],
+        "customLanguageFiles": {
+          "English": "packaging/nsis/English.nsh",
+          "German": "packaging/nsis/German.nsh"
+        },
+        "installerHooks": "packaging/nsis/hooks.nsh",
         "displayLanguageSelector": false
       }
     }

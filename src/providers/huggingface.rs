@@ -185,6 +185,7 @@ impl QuotaResponse {
             remaining_fraction: fraction(self.current, self.base),
             resets_at: parse_time(self.resets_at.as_deref()),
             detail,
+            amount: None,
             collapsed: false,
         }];
 
@@ -195,6 +196,7 @@ impl QuotaResponse {
                 remaining_fraction: fraction(runs.remaining, runs.limit),
                 resets_at: parse_time(runs.resets_at.as_deref()),
                 detail: amount_text(runs.remaining, runs.limit, ""),
+                amount: None,
                 collapsed: false,
             });
         }
