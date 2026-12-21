@@ -157,14 +157,14 @@ const statusChecked = new Set();
 // Views: main panel <-> sign-in menu
 // ---------------------------------------------------------------------------
 
-function showSettings(show) {
+function showSettings(show, readAutostart = true) {
   finishDrag();
   if (!show) clearSecretInputs();
   settingsView.hidden = !show;
   mainView.hidden = show;
   settingsToggle.setAttribute("aria-pressed", String(show));
   viewTitle.textContent = show ? t("settings") : "ManaTray";
-  if (show) updateAutostart();
+  if (show && readAutostart) updateAutostart();
 }
 
 settingsToggle.addEventListener("click", () => showSettings(settingsView.hidden));
@@ -257,7 +257,8 @@ autostartBox.addEventListener("change", async () => {
 listen("autostart-changed", (event) => (autostartBox.checked = event.payload));
 // Failed from the tray menu: show the message in the settings.
 listen("autostart-error", async (event) => {
-  showSettings(true);
+  // Read the switch only once, otherwise the second answer clears the message.
+  showSettings(true, false);
   await updateAutostart();
   showAutostartNote(event.payload);
 });
@@ -668,6 +669,9 @@ function renderWindow(w) {
   else box.append(bar);
   // Extra detail (e.g. "180 of 300 s left") and reset time on one line.
   const info = [w.detail, w.resets_at ? formatReset(w.resets_at) : null].filter(Boolean);
+  // Tooltip: everything that is hidden or cut off in the compact view.
+  box.dataset.tooltip = `${w.label}: ${percent.textContent}`;
+  box.title = [box.dataset.tooltip, info.join(" · ")].filter(Boolean).join("\n");
   if (info.length) {
     const reset = el("div", "reset", info.join(" · "));
     // For refreshCountdowns: store timestamp and detail text to update only the text.
@@ -676,7 +680,6 @@ function renderWindow(w) {
       reset.dataset.detail = w.detail ?? "";
     }
     box.append(reset);
-    box.title = reset.textContent; // tooltip for the compact view
   }
   return box;
 }
@@ -691,12 +694,16 @@ function renderExtra(extra, inUse) {
     resets_at: null,
     // No total, so no percentage: show the text in its place.
     amount: hasTotal ? null : extra.detail,
-    detail: [hasTotal ? extra.detail : null, inUse ? t("extra.inUse") : null]
+    detail: [
+      hasTotal ? extra.detail : null,
+      inUse ? t("extra.inUse") : extra.active ? null : t("extra.blocked"),
+    ]
       .filter(Boolean)
       .join(" · "),
   });
   box.classList.add("extra");
   box.classList.toggle("in-use", inUse);
+  box.classList.toggle("blocked", !extra.active);
   return box;
 }
 
@@ -774,13 +781,15 @@ function renderCard(p) {
   const windows = p.usage?.windows ?? [];
   if (p.usage?.extra) {
     // Same rule as `runs_on_extra` in src/model.rs.
-    const inUse = p.usage.extra.active && windows.some((w) => w.remaining_fraction === 0);
+    const inUse = p.usage.extra.active && windows.some((w) => w.remaining_fraction !== null && w.remaining_fraction <= 0);
     const g = el("div", "group");
     g.append(renderExtra(p.usage.extra, inUse));
     groupsEl.append(g);
   }
   // A single quota fits on one line with the provider name in the compact view.
-  card.classList.toggle("single", windows.length === 1 && !windows[0].group && !p.usage.extra && !p.error);
+  // Not for amounts: there the label says what the money means (balance, spent ...).
+  const single = windows.length === 1 && !windows[0].group && !windows[0].amount;
+  card.classList.toggle("single", single && !p.usage.extra && !p.error);
   card.classList.toggle("has-values", windows.length > 0);
 
   const updated = card.querySelector(".updated");
@@ -992,7 +1001,7 @@ function refreshCountdowns() {
   for (const reset of cardsEl.querySelectorAll(".reset[data-resets-at]")) {
     const parts = [reset.dataset.detail, formatReset(reset.dataset.resetsAt)].filter(Boolean);
     reset.textContent = parts.join(" · ");
-    reset.parentElement.title = reset.textContent;
+    reset.parentElement.title = `${reset.parentElement.dataset.tooltip}\n${reset.textContent}`;
   }
   for (const short of cardsEl.querySelectorAll("[data-short-reset]")) {
     short.textContent = shortReset(short.dataset.shortReset);

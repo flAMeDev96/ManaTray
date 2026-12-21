@@ -9,7 +9,6 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
     WindowEvent,
 };
-use tauri_plugin_autostart::ManagerExt;
 
 use crate::config;
 use crate::model::Snapshot;
@@ -84,22 +83,29 @@ impl PanelState {
     /// Lock order everywhere: `save_lock`, then the other mutexes.
     fn persist(&self) {
         let _guard = self.save_lock.lock().unwrap();
+        self.write_locked();
+    }
+
+    /// Writes the queued delayed save, if there still is one. The check happens
+    /// under the save lock, so exiting waits for a write that is just running.
+    fn flush_pending(&self) {
+        let _guard = self.save_lock.lock().unwrap();
+        let pending = *self.save_pending.lock().unwrap();
+        if pending {
+            self.write_locked();
+        }
+    }
+
+    /// Only call while holding `save_lock`.
+    fn write_locked(&self) {
         *self.save_pending.lock().unwrap() = false;
         let stored = *self.stored.lock().unwrap();
         let _ = crate::placement::save(&stored);
     }
 
-    /// Writes the queued delayed save, if there still is one.
-    fn flush_pending(&self) {
-        let pending = *self.save_pending.lock().unwrap();
-        if pending {
-            self.persist();
-        }
-    }
-
     /// The next moments' size changes come from us (see `user_resized`).
     fn expect_own_resize(&self) {
-        *self.own_resize_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(400));
+        *self.own_resize_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(150));
         *self.resized_at.lock().unwrap() = None;
     }
 }
@@ -201,8 +207,11 @@ struct Autostart {
 
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> Autostart {
+    let enabled = autostart_enabled();
+    // It may have been changed in the Windows settings: keep the menu in sync.
+    let _ = app.state::<TrayMenu>().autostart.set_checked(enabled);
     Autostart {
-        enabled: autostart_enabled(&app),
+        enabled,
         available: !cfg!(debug_assertions),
     }
 }
@@ -437,11 +446,6 @@ pub fn run(show_on_start: bool) {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_panel(app, None, true);
         }))
-        // Autostart via registry key HKCU\...\Run (toggle in the tray menu).
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
         // Opens web pages in the default browser (only from Rust, with fixed URLs).
         .plugin(tauri_plugin_opener::init())
         .manage(state.clone())
@@ -557,7 +561,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", refresh_text, true, None::<&str>)?;
     let config = MenuItem::with_id(app, "config", config_text, true, None::<&str>)?;
     let release = !cfg!(debug_assertions);
-    let autostart_on = autostart_enabled(app);
+    let autostart_on = autostart_enabled();
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -635,14 +639,20 @@ fn setup_panel(app: &AppHandle) {
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(position) => user_moved(&handle, *position),
         WindowEvent::Resized(size) => user_resized(&handle, *size),
-        // Display scale or light/dark mode changed: redraw the tray icon to match.
-        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::ThemeChanged(_) => {
+        // Other display scale: Windows rescales the window (not the user), and the
+        // tray icon needs another size.
+        WindowEvent::ScaleFactorChanged { .. } => {
+            handle.state::<PanelState>().expect_own_resize();
             update_tray(&handle, &handle.state::<Arc<AppState>>().snapshot());
+        }
+        // Light/dark mode changed: new colors for tray icon and open panel.
+        WindowEvent::ThemeChanged(_) => {
+            publish(&handle, &handle.state::<Arc<AppState>>().snapshot());
         }
         WindowEvent::Focused(false) => {
             let panel = handle.state::<PanelState>();
             *panel.blurred_at.lock().unwrap() = Some(Instant::now());
-            if !panel.keep_open() {
+            if !panel.keep_open() && !focus_only_moved_to_the_frame(&handle) {
                 hide_panel_after_blur(&handle);
             }
         }
@@ -687,12 +697,55 @@ fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
     save_soon(app);
 }
 
+/// Grabbing the window edge moves the keyboard focus from the web page to the
+/// window frame. That is reported as "lost focus", although the panel is still
+/// the active window: then do not hide it, and give the focus back once the
+/// mouse button is released (so the next real loss is noticed again).
+fn focus_only_moved_to_the_frame(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(PANEL) else {
+        return false;
+    };
+    if !mouse_button_down() || !is_active_window(&window) {
+        return false;
+    }
+    std::thread::spawn(move || {
+        while mouse_button_down() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if is_active_window(&window) {
+            let _ = window.set_focus();
+        }
+    });
+    true
+}
+
+/// Is the panel the window the user is working with (foreground window)?
+#[cfg(windows)]
+fn is_active_window(window: &WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: plain query without pointers; the handles are only compared.
+    window
+        .hwnd()
+        .is_ok_and(|own| std::ptr::eq(own.0, unsafe { GetForegroundWindow() }))
+}
+
+#[cfg(not(windows))]
+fn is_active_window(_window: &WebviewWindow) -> bool {
+    false
+}
+
 /// The size changed. Only a size the *user* chose is remembered: they are
 /// dragging an edge (mouse button held), and the change is not our own
 /// `set_size`. Windows also reports sizes on monitor and scale changes.
 fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     let panel = app.state::<PanelState>();
     let now = Instant::now();
+    // Moving to a monitor with another scale while dragging the title bar is not
+    // resizing, and a minimized window reports a size of 0.
+    let dragging = panel.drag_until.lock().unwrap().is_some_and(|t| now < t);
+    if dragging || size.width == 0 || size.height == 0 {
+        return;
+    }
     if panel
         .own_resize_until
         .lock()
@@ -713,6 +766,9 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
     };
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
+        return;
+    }
     let Ok(scale) = window.scale_factor() else {
         return;
     };
@@ -831,7 +887,9 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
 
     // Widget: show at the remembered position – provided the title bar lies on a
     // connected monitor.
-    let widget = *panel.placement.lock().unwrap();
+    // (`stored` also has the position while the monitor is unplugged, so the
+    // widget returns to its place when the monitor is back.)
+    let widget = panel.stored.lock().unwrap().position;
     if let Some(p) = widget {
         if let Some(m) = crate::placement::fits(p, wanted.width, &monitor_areas(app)) {
             // Small screens: shrink, and do not extend below the work area.
@@ -841,7 +899,20 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
             );
             let h = (size.height * m.scale).round() as i32;
             let y = p.y.min(m.y + m.height - h).max(m.y);
-            place(app, &window, PhysicalPosition::new(p.x, y), size);
+            // Shrunk to a small monitor, a window sticking out to the left could
+            // disappear completely: then align it with the left edge.
+            let shrunk = size.width < wanted.width;
+            let x = if shrunk { p.x.max(m.x) } else { p.x };
+            let was_widget = panel
+                .placement
+                .lock()
+                .unwrap()
+                .replace(Placement { x, y })
+                .is_some();
+            if !was_widget {
+                let _ = app.emit("panel-pinned", true);
+            }
+            place(app, &window, PhysicalPosition::new(x, y), size);
             let _ = window.set_always_on_top(false);
             apply_window_look(app, &window);
             let _ = window.show();
@@ -907,7 +978,10 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
 /// move first, so the logical size is converted with the *target* monitor's
 /// scale, then move again in case Windows shifted the window while rescaling it.
 fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32>, size: Size) {
-    app.state::<PanelState>().expect_own_resize();
+    let panel = app.state::<PanelState>();
+    // Our own move must not count as a user drag.
+    *panel.drag_until.lock().unwrap() = None;
+    panel.expect_own_resize();
     let _ = window.set_position(position);
     let _ = window.set_size(LogicalSize::new(size.width, size.height));
     let _ = window.set_position(position);
@@ -985,25 +1059,40 @@ fn apply_window_look(app: &AppHandle, window: &WebviewWindow) {
     publish(app, &state.snapshot());
 }
 
+/// "Start with Windows": the value "ManaTray" under HKCU\...\Run. `CurrentUser`
+/// also when ManaTray runs as administrator – otherwise the entry would apply to
+/// all users, and the uninstaller would not find it.
+fn autostart_entry() -> Option<auto_launch::AutoLaunch> {
+    let exe = std::env::current_exe().ok()?;
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("ManaTray")
+        .set_app_path(&exe.display().to_string())
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .build()
+        .ok()
+}
+
 /// Is "Start with Windows" on? Also `false` if the user turned ManaTray off
 /// under Windows Settings → Apps → Startup.
-fn autostart_enabled(app: &AppHandle) -> bool {
-    app.autolaunch().is_enabled().unwrap_or(false)
+fn autostart_enabled() -> bool {
+    autostart_entry().is_some_and(|entry| entry.is_enabled().unwrap_or(false))
 }
 
 /// Turns "Start with Windows" on or off and updates tray menu and panel to the
 /// state that is *actually* in effect afterward.
 fn apply_autostart(app: &AppHandle, wanted: bool) -> Result<(), String> {
-    let mut enabled = autostart_enabled(app);
-    if !cfg!(debug_assertions) && enabled != wanted {
-        let manager = app.autolaunch();
+    let mut enabled = autostart_enabled();
+    if !cfg!(debug_assertions)
+        && enabled != wanted
+        && let Some(entry) = autostart_entry()
+    {
         // The result is checked by reading back, so the error itself adds nothing.
         let _ = if wanted {
-            manager.enable()
+            entry.enable()
         } else {
-            manager.disable()
+            entry.disable()
         };
-        enabled = autostart_enabled(app);
+        enabled = autostart_enabled();
     }
     let _ = app.state::<TrayMenu>().autostart.set_checked(enabled);
     let _ = app.emit("autostart-changed", enabled);

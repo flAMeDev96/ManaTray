@@ -612,6 +612,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 /* Amounts ("12.40 USD") are longer than a percentage: never wrap them. */
 .window.no-bar .percent { white-space: nowrap; }
 .window.extra.in-use .percent { color: var(--extra); font-weight: 600; }
+/* One color per line: no red number next to a cyan bar. */
+.window.extra:not(.in-use) .percent[class*="level-"] { color: inherit; }
+.window.extra.blocked { opacity: 0.6; }
 
 /* --- Compact view: one line per quota -------------------------------------
    Same HTML as the normal view, only arranged differently (class on <html>,
@@ -620,7 +623,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .short-reset { display: none; }
 
 /* label | bar | percent | time until reset */
-.compact #cards { --columns: minmax(0, 7fr) minmax(32px, 5fr) 34px 56px; }
+.compact #cards { --columns: minmax(0, 7fr) minmax(32px, 5fr) 38px 60px; }
 .compact header { gap: 8px; padding: 7px 8px 5px 10px; }
 .compact #app-icon { width: 22px; height: 22px; border-radius: 5px; }
 .compact h1 { font-size: 13px; }
@@ -645,6 +648,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .compact #cards .group + .group { margin-top: 2px; }
 .compact #cards .group-name { margin: 0; font-size: 10px; line-height: 14px; }
 .compact #cards .group.collapsible[open] > summary { margin-bottom: 0; }
+.compact #cards summary .group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact #cards summary .group-summary { flex-shrink: 0; white-space: nowrap; }
 
 .compact #cards .window {
   display: grid;
@@ -659,7 +664,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .compact #cards .window-row { display: contents; }
 .compact #cards .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact #cards .bar { grid-row: 1; grid-column: 2; height: 5px; margin: 0; }
-.compact #cards .percent { grid-row: 1; grid-column: 3; text-align: right; }
+.compact #cards .percent { grid-row: 1; grid-column: 3; text-align: right; white-space: nowrap; }
 .compact #cards .short-reset {
   display: block;
   grid-row: 1;
@@ -670,10 +675,12 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   text-align: right;
   white-space: nowrap;
 }
+/* An amount takes the whole rest of the line; its reset is in the tooltip. */
+.compact #cards .no-bar .short-reset { display: none; }
 /* Unknown value: no room for the word, so a dash plus the hatched bar. */
 .compact #cards .bar.unknown { background-size: 8px 8px; }
 .compact #cards .window:has(.bar.unknown) .percent { font-size: 0; }
-.compact #cards .window:has(.bar.unknown) .percent::after { content: "–"; font-size: 11.5px; }
+.compact #cards .window:has(.bar.unknown) .percent::after { content: "–" / ""; font-size: 11.5px; }
 .compact #cards .no-bar .percent {
   grid-column: 2 / 5;
   overflow: hidden;
