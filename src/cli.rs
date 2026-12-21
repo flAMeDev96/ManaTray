@@ -124,8 +124,15 @@ pub fn run_once() -> i32 {
             }
         }
         if let Some(extra) = &usage.extra {
+            let blocked = match extra.active {
+                Some(false) => trs!(
+                    " (zurzeit nicht nutzbar, Limit erreicht)",
+                    " (not usable right now, limit reached)"
+                ),
+                _ => "",
+            };
             println!(
-                "  {:<width$} {}",
+                "  {:<width$} {}{blocked}",
                 trs!("Extra-Nutzung", "Extra usage"),
                 extra.detail
             );

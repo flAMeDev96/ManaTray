@@ -696,14 +696,15 @@ function renderExtra(extra, inUse) {
     amount: hasTotal ? null : extra.detail,
     detail: [
       hasTotal ? extra.detail : null,
-      inUse ? t("extra.inUse") : extra.active ? null : t("extra.blocked"),
+      // `active` is null if the provider does not say.
+      inUse ? t("extra.inUse") : extra.active === false ? t("extra.blocked") : null,
     ]
       .filter(Boolean)
       .join(" · "),
   });
   box.classList.add("extra");
   box.classList.toggle("in-use", inUse);
-  box.classList.toggle("blocked", !extra.active);
+  box.classList.toggle("blocked", extra.active === false);
   return box;
 }
 
@@ -781,7 +782,7 @@ function renderCard(p) {
   const windows = p.usage?.windows ?? [];
   if (p.usage?.extra) {
     // Same rule as `runs_on_extra` in src/model.rs.
-    const inUse = p.usage.extra.active && windows.some((w) => w.remaining_fraction !== null && w.remaining_fraction <= 0);
+    const inUse = p.usage.extra.active === true && windows.some((w) => w.remaining_fraction !== null && w.remaining_fraction <= 0);
     const g = el("div", "group");
     g.append(renderExtra(p.usage.extra, inUse));
     groupsEl.append(g);

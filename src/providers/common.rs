@@ -204,13 +204,14 @@ where
 
 /// Credential prefixes belonging to other providers. If pasted into the wrong
 /// field by mistake, they would otherwise be sent to the wrong server.
-const FOREIGN_PREFIXES: [&str; 14] = [
+const FOREIGN_PREFIXES: [&str; 15] = [
     "hf_",      // Hugging Face
     "sk-ant-",  // Anthropic / claude.ai
     "sk-cp-",   // MiniMax M Plan
     "sk-api-",  // MiniMax Pay-as-you-go
     "sk-proj-", // OpenAI project keys
     "sk-or-",   // OpenRouter
+    "sk-kimi-", // Kimi Code
     "sk-",      // OpenAI and others
     "sk_",      // ElevenLabs
     "ghp_",     // GitHub (classic)

@@ -87,8 +87,9 @@ FunctionEnd
     ${If} ${Errors}
     ${OrIf} $0 <> 0
       DetailPrint "$(dataLeft)"
-      ; Exit code for scripts; a message only if someone is there to read it
-      ; (/SD IDOK: none in silent mode).
+      ; Exit code for scripts that start the uninstaller with "_?=<folder>" (without
+      ; that, it runs as a copy and the caller does not see it). A message only if
+      ; someone is there to read it (/SD IDOK: none in silent mode).
       SetErrorLevel 2
       ${If} $PassiveMode <> 1
         MessageBox MB_OK|MB_ICONEXCLAMATION "$(dataLeft)" /SD IDOK

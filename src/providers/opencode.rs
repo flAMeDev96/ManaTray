@@ -23,7 +23,7 @@ use super::common::{
 };
 use super::{NotConfigured, Provider, http_client, read_json_limited};
 use crate::model::{ProviderUsage, UsageWindow};
-use crate::secrets::{Secret, is_header_safe};
+use crate::secrets::Secret;
 
 const USAGE_URL: &str = "https://opencode.ai/inference/go/v1/usage";
 const HOST: &str = "opencode.ai";
@@ -118,8 +118,10 @@ fn key_from_auth_file(text: &str) -> Option<String> {
     if entry.get("type")?.as_str()? != "api" {
         return None;
     }
-    let key = entry.get("key")?.as_str()?.trim();
-    is_header_safe(key).then(|| key.to_string())
+    // Same check as for typed keys: never send another provider's key.
+    validate_key(entry.get("key")?.as_str()?)
+        .ok()
+        .map(str::to_string)
 }
 
 #[derive(Deserialize)]
@@ -215,13 +217,15 @@ mod tests {
     fn key_from_the_cli_login() {
         // Made-up values.
         assert_eq!(
-            key_from_auth_file(r#"{"opencode-go": {"type": "api", "key": "sk-abc123"}}"#)
+            key_from_auth_file(r#"{"opencode-go": {"type": "api", "key": "sk-abcdef1234"}}"#)
                 .as_deref(),
-            Some("sk-abc123")
+            Some("sk-abcdef1234")
         );
         // Other providers' logins in the same file are never used.
         let other = r#"{"anthropic": {"type": "api", "key": "sk-ant-1"}}"#;
         assert_eq!(key_from_auth_file(other), None);
+        let wrong = r#"{"opencode-go": {"type": "api", "key": "sk-ant-abcdef1234"}}"#;
+        assert_eq!(key_from_auth_file(wrong), None);
         assert_eq!(
             key_from_auth_file(r#"{"opencode-go": {"type": "oauth"}}"#),
             None

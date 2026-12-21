@@ -23,7 +23,7 @@ pub struct RunError {
 }
 
 /// An `enum` with data in its variants: `match` must handle every case.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum RunErrorKind {
     /// Program could not be started (e.g. not found).
     Spawn(std::io::ErrorKind),
@@ -34,10 +34,22 @@ pub enum RunErrorKind {
     Exit { code: Option<i32>, stdout: String },
 }
 
+/// Written by hand instead of `#[derive(Debug)]`: `{:?}` must not reveal the
+/// tool's output either.
+impl std::fmt::Debug for RunErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunErrorKind::Spawn(kind) => write!(f, "Spawn({kind:?})"),
+            RunErrorKind::Timeout => f.write_str("Timeout"),
+            RunErrorKind::Exit { code, .. } => write!(f, "Exit({code:?})"),
+        }
+    }
+}
+
 impl RunError {
     /// Did the program fail but still print something?
     pub fn printed(&self) -> bool {
-        matches!(&self.kind, RunErrorKind::Exit { stdout, .. } if !stdout.trim().is_empty())
+        matches!(&self.kind, RunErrorKind::Exit { stdout, .. } if !stdout.trim_ascii().is_empty())
     }
 }
 
@@ -105,49 +117,67 @@ pub async fn run(
     Ok(stdout)
 }
 
+/// A program file together with its modification time: after an update of the
+/// tool this no longer matches, and everything is checked again.
+#[derive(Clone, PartialEq)]
+struct Installed {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+}
+
 /// A tool whose usage command exists only from a certain version on.
 ///
-/// The version check matters: an older version could take "usage" as a prompt
-/// for the model, which would consume quota.
+/// Two safeguards, because an unexpected tool could take "usage" as a prompt for
+/// the model, which would consume quota:
+/// - The version is checked before the first call.
+/// - A timeout or an answer that is not JSON stops further calls until the tool
+///   is updated or ManaTray restarted ("tripped breaker", as for agy).
 pub struct UsageCli {
     /// Program name without ".exe", e.g. "grok".
     name: &'static str,
     min_version: (u32, u32, u32),
-    /// Install folders below the user directory, checked before PATH.
-    home_dirs: &'static [&'static str],
-    /// Verified program and its modification time: after an update of the tool
-    /// the version is checked again.
-    checked: Mutex<Option<(PathBuf, SystemTime)>>,
+    /// Finds the usual install locations, checked before PATH.
+    locations: fn() -> Vec<PathBuf>,
+    checked: Mutex<Option<Installed>>,
+    tripped: Mutex<Option<Installed>>,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Trips the breaker when dropped, unless disarmed. Also covers the case that
+/// the whole fetch is cancelled while the tool is running.
+struct TripOnDrop<'a> {
+    breaker: &'a Mutex<Option<Installed>>,
+    program: Option<Installed>,
+}
+
+impl Drop for TripOnDrop<'_> {
+    fn drop(&mut self) {
+        // `take` moves the value out; `None` (disarmed) leaves the breaker alone.
+        if let Some(program) = self.program.take() {
+            *self.breaker.lock().unwrap() = Some(program);
+        }
+    }
+}
 
 impl UsageCli {
     pub fn new(
         name: &'static str,
         min_version: (u32, u32, u32),
-        home_dirs: &'static [&'static str],
+        locations: fn() -> Vec<PathBuf>,
     ) -> Self {
         UsageCli {
             name,
             min_version,
-            home_dirs,
+            locations,
             checked: Mutex::new(None),
+            tripped: Mutex::new(None),
         }
     }
 
     /// Path of the installed program, if any (only real local .exe files).
     pub fn find(&self) -> Option<PathBuf> {
-        let exe = format!("{}.exe", self.name);
-        let preferred: Vec<PathBuf> = dirs::home_dir()
-            .map(|home| {
-                self.home_dirs
-                    .iter()
-                    .map(|dir| home.join(dir).join(&exe))
-                    .collect()
-            })
-            .unwrap_or_default();
-        crate::login::find_program(&exe, &preferred)
+        crate::login::find_program(&format!("{}.exe", self.name), &(self.locations)())
     }
 
     pub fn login_command(&self) -> Result<crate::login::LoginCommand> {
@@ -160,45 +190,69 @@ impl UsageCli {
         })
     }
 
-    /// Runs `<tool> usage --json`. A failed run that still printed something
-    /// also counts: the tools can report "no subscription" that way.
-    pub async fn usage_json(&self) -> Result<serde_json::Value> {
+    /// Runs `<tool> usage --json` and reads the answer as `T`. A failed run that
+    /// still printed JSON also counts: the tools report "no subscription" that way.
+    pub async fn usage<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+        let name = self.name;
         let program = self.checked_program().await?;
-        let result = run(self.name, &program, &["usage", "--json"], TIMEOUT).await;
-        let stdout = match result {
-            Ok(stdout) => stdout,
-            Err(err) if err.printed() => match err.kind {
-                RunErrorKind::Exit { stdout, .. } => stdout,
-                _ => return Err(self.unexpected()),
-            },
-            Err(err) => return Err(err.into()),
+        let mut guard = TripOnDrop {
+            breaker: &self.tripped,
+            program: Some(program.clone()),
+        };
+        let result = run(name, &program.path, &["usage", "--json"], TIMEOUT).await;
+        let (stdout, succeeded) = match result {
+            Ok(stdout) => (stdout, true),
+            // Failed cleanly (e.g. not signed in, offline): nothing was consumed.
+            Err(RunError {
+                kind: RunErrorKind::Exit { stdout, .. },
+                ..
+            }) => (stdout, false),
+            Err(err) => {
+                if matches!(err.kind, RunErrorKind::Spawn(_)) {
+                    guard.program = None;
+                }
+                return Err(err.into());
+            }
         };
         // The inner serde message is dropped: it could quote the output.
-        serde_json::from_str(stdout.trim()).map_err(|_| self.unexpected())
+        match serde_json::from_str(stdout.trim()) {
+            Ok(value) => {
+                guard.program = None;
+                Ok(value)
+            }
+            Err(_) => {
+                if !succeeded {
+                    guard.program = None;
+                }
+                bail!(tr!(
+                    "{name} liefert keine Kontingentdaten – angemeldet und aktuell?",
+                    "{name} returned no quota data – signed in and up to date?"
+                ))
+            }
+        }
     }
 
-    /// The output does not look like quota data.
-    pub fn unexpected(&self) -> anyhow::Error {
+    async fn checked_program(&self) -> Result<Installed> {
         let name = self.name;
-        anyhow::anyhow!(tr!(
-            "{name} liefert keine Kontingentdaten – angemeldet und aktuell?",
-            "{name} returned no quota data – signed in and up to date?"
-        ))
-    }
-
-    async fn checked_program(&self) -> Result<PathBuf> {
-        let name = self.name;
-        let program = self.find().ok_or(NotConfigured(trs!(
+        let path = self.find().ok_or(NotConfigured(trs!(
             "Kommandozeilenprogramm nicht installiert",
             "Command-line tool not installed"
         )))?;
-        let modified = std::fs::metadata(&program).and_then(|m| m.modified()).ok();
-        let current = modified.map(|at| (program.clone(), at));
-        // The lock is released at the end of the condition (never held across `.await`).
-        if current.is_some() && *self.checked.lock().unwrap() == current {
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let program = Installed { path, modified };
+        // Each lock is released at the end of its statement (never held across `.await`).
+        if self.tripped.lock().unwrap().as_ref() == Some(&program) {
+            bail!(tr!(
+                "Abfragen gestoppt: {name} hat zuletzt unklar geantwortet. \
+                 {name} aktualisieren oder ManaTray neu starten",
+                "Polling stopped: {name} gave an unclear response last time. \
+                 Update {name} or restart ManaTray"
+            ));
+        }
+        if modified.is_some() && self.checked.lock().unwrap().as_ref() == Some(&program) {
             return Ok(program);
         }
-        let version = run(name, &program, &["--version"], TIMEOUT).await?;
+        let version = run(name, &program.path, &["--version"], TIMEOUT).await?;
         if version_at_least(&version, self.min_version) != Some(true) {
             let (a, b, c) = self.min_version;
             bail!(tr!(
@@ -206,25 +260,45 @@ impl UsageCli {
                 "{name} is too old – please update (at least {a}.{b}.{c})"
             ));
         }
-        *self.checked.lock().unwrap() = current;
+        *self.checked.lock().unwrap() = Some(program.clone());
         Ok(program)
     }
 }
 
-/// Whether the version text names a pre-release ("1.1.11-rc.1", "1.2.0-beta").
-fn is_prerelease(text: &str) -> bool {
-    text.split_whitespace()
-        .map(|t| t.trim_start_matches('v'))
-        .find(|t| t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()))
-        // "-" before any "+": "+build-5" is build metadata, not a pre-release.
-        .is_some_and(|t| t.split('+').next().unwrap_or(t).contains('-'))
-}
-
-/// Is the version printed by `<tool> --version` at least `min`? A pre-release of
-/// exactly `min` ("1.1.11-rc.1") may predate the release, so it does not count.
+/// Is the version printed by `<tool> --version` at least `min`? `None` = no
+/// version found.
+///
+/// Deliberately strict: *every* version number in the output must be new enough.
+/// Otherwise a line like "Update available: 2.0.0" above the tool's own (old)
+/// version would open the gate. A pre-release of exactly `min` ("1.1.11-rc.1")
+/// may predate the release, so it does not count.
 pub fn version_at_least(text: &str, min: (u32, u32, u32)) -> Option<bool> {
-    let version = parse_version(text)?;
-    Some(version > min || (version == min && !is_prerelease(text)))
+    let bytes = text.as_bytes();
+    let mut found = false;
+    let mut pos = 0;
+    while pos < bytes.len() {
+        if !bytes[pos].is_ascii_digit() {
+            pos += 1;
+            continue;
+        }
+        // A run of digits and dots, e.g. "1.1.11".
+        let start = pos;
+        while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'.') {
+            pos += 1;
+        }
+        let run = text[start..pos].trim_end_matches('.');
+        let mut parts = run.split('.').map(|part| part.parse::<u32>().ok());
+        let (Some(major), Some(minor)) = (parts.next(), parts.next()) else {
+            continue; // a plain number such as "2026"
+        };
+        let version = (major?, minor?, parts.next().unwrap_or(Some(0))?);
+        let prerelease = bytes.get(pos) == Some(&b'-');
+        if version < min || (version == min && prerelease) {
+            return Some(false);
+        }
+        found = true;
+    }
+    found.then_some(true)
 }
 
 /// "1.6.1", "agy v1.6.1" or "1.1.11-rc.1" -> (1, 6, 1) or (1, 1, 11)
@@ -245,4 +319,59 @@ pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
         number(parts.next()?)?,
         parts.next().and_then(number).unwrap_or(0),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_version_in_the_output_must_be_new_enough() {
+        let ok = |text| version_at_least(text, (1, 0, 14));
+        assert_eq!(ok("grok 1.0.14 (abc123)"), Some(true));
+        assert_eq!(ok("grok-1.2.0"), Some(true));
+        assert_eq!(ok("1.0.15-beta"), Some(true));
+        // Old tool, but a newer number somewhere in the output.
+        assert_eq!(ok("Update available: 1.0.14\ngrok 1.0.10"), Some(false));
+        assert_eq!(ok("grok-1.0.10 (node v22.0.0)"), Some(false));
+        assert_eq!(ok("Timeout 1.5s\ngrok 1.0.2"), Some(false));
+        // Pre-releases that only look newer.
+        assert_eq!(ok("1.0-rc.15"), Some(false));
+        assert_eq!(ok("1.0.14-rc.1"), Some(false));
+        assert_eq!(ok("dev build 2026"), None);
+    }
+
+    #[test]
+    fn debug_output_hides_stdout() {
+        let err = RunError {
+            name: "grok",
+            kind: RunErrorKind::Exit {
+                code: Some(1),
+                stdout: "geheim".to_string(),
+            },
+        };
+        assert!(err.printed());
+        assert!(!format!("{err:?} {err}").contains("geheim"));
+    }
+
+    #[test]
+    fn breaker_trips_unless_disarmed() {
+        let breaker = Mutex::new(None);
+        let program = Installed {
+            path: PathBuf::from("x.exe"),
+            modified: None,
+        };
+        let mut guard = TripOnDrop {
+            breaker: &breaker,
+            program: Some(program.clone()),
+        };
+        guard.program = None;
+        drop(guard);
+        assert!(breaker.lock().unwrap().is_none());
+        drop(TripOnDrop {
+            breaker: &breaker,
+            program: Some(program.clone()),
+        });
+        assert!(breaker.lock().unwrap().as_ref() == Some(&program));
+    }
 }

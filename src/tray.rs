@@ -381,7 +381,7 @@ mod tests {
         let with_extra = |fraction: f64, active: bool| {
             let mut p = provider(fraction, false, 1);
             p.usage.as_mut().unwrap().extra = Some(crate::model::ExtraUsage {
-                active,
+                active: Some(active),
                 remaining_fraction: None,
                 detail: String::new(),
             });

@@ -97,6 +97,14 @@ const FILES: [&str; 4] = [
 /// Deletes ManaTray's files and then the folder. Anything else in there (e.g. a
 /// backup the user made) is not ours, so the folder stays in that case.
 fn remove_dir(dir: &Path) -> Result<()> {
+    // Relative if Windows does not report %APPDATA%: do not delete files in
+    // whatever the current folder happens to be.
+    if !dir.is_absolute() {
+        anyhow::bail!(tr!(
+            "Einstellungsordner nicht gefunden",
+            "settings folder not found"
+        ));
+    }
     for file in FILES {
         let path = dir.join(file);
         match std::fs::remove_file(&path) {
@@ -131,6 +139,7 @@ mod tests {
         std::fs::remove_file(dir.join("backup.toml")).unwrap();
         remove_dir(&dir).unwrap();
         assert!(!dir.exists());
+        assert!(remove_dir(Path::new("ManaTray")).is_err());
         // A second time: nothing left to do is not an error.
         remove_dir(&dir).unwrap();
     }

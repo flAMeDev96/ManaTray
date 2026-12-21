@@ -713,7 +713,10 @@ fn focus_only_moved_to_the_frame(app: &AppHandle) -> bool {
             std::thread::sleep(Duration::from_millis(50));
         }
         if is_active_window(&window) {
-            let _ = window.set_focus();
+            // Focus the web page itself: `window.set_focus()` does nothing while
+            // the window is already active.
+            let page: &tauri::Webview = window.as_ref();
+            let _ = page.set_focus();
         }
     });
     true
@@ -741,8 +744,11 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     let panel = app.state::<PanelState>();
     let now = Instant::now();
     // Moving to a monitor with another scale while dragging the title bar is not
-    // resizing, and a minimized window reports a size of 0.
-    let dragging = panel.drag_until.lock().unwrap().is_some_and(|t| now < t);
+    // resizing, and a minimized window reports a size of 0. While the button is
+    // held, `start_drag` keeps the drag running for 1 s ahead; after release only
+    // up to 0.5 s remain for late move events, which must not block resizing.
+    let held = now + Duration::from_millis(500);
+    let dragging = panel.drag_until.lock().unwrap().is_some_and(|t| t > held);
     if dragging || size.width == 0 || size.height == 0 {
         return;
     }

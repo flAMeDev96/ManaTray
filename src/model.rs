@@ -55,7 +55,8 @@ pub struct ProviderUsage {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExtraUsage {
     /// Can it be used right now (switched on, limit not reached, credit left)?
-    pub active: bool,
+    /// `None` = the provider does not say.
+    pub active: Option<bool>,
     /// Remaining share of the spending limit or credit, if a total is known.
     pub remaining_fraction: Option<f64>,
     /// Text in absolute numbers, e.g. "4.20 of 50.00 USD used".
@@ -81,7 +82,7 @@ impl ProviderUsage {
 
     /// Is an included quota used up while extra usage keeps the provider usable?
     pub fn runs_on_extra(&self) -> bool {
-        self.extra.as_ref().is_some_and(|e| e.active)
+        self.extra.as_ref().is_some_and(|e| e.active == Some(true))
             && self
                 .lowest()
                 .and_then(|w| w.remaining_fraction)

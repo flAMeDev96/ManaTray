@@ -171,8 +171,7 @@ struct BoosterWallet {
     balance: Option<BoosterBalance>,
     monthly_charge_limit: Option<Money>,
     monthly_used: Option<Money>,
-    #[serde(default)]
-    monthly_charge_limit_enabled: bool,
+    monthly_charge_limit_enabled: Option<bool>,
 }
 
 /// Numbers may arrive as text, hence `Value`.
@@ -206,7 +205,7 @@ impl BoosterWallet {
         let cents = |money: &Option<Money>| {
             common::number(money.as_ref()?.price_in_cents.as_ref()?).filter(|c| *c >= 0.0)
         };
-        let monthly_cap_reached = self.monthly_charge_limit_enabled
+        let monthly_cap_reached = self.monthly_charge_limit_enabled == Some(true)
             && matches!(
                 (cents(&self.monthly_used), cents(&self.monthly_charge_limit)),
                 (Some(used), Some(limit)) if used >= limit
@@ -217,7 +216,7 @@ impl BoosterWallet {
             .filter_map(|m| m.currency.as_deref())
             .find(|c| !c.is_empty());
         Some(ExtraUsage {
-            active: left > 0.0 && !monthly_cap_reached,
+            active: Some(left > 0.0 && !monthly_cap_reached),
             remaining_fraction: common::remaining_from_used_ratio(1.0 - left / total),
             detail: tr!(
                 "{} von {} übrig",
@@ -324,7 +323,7 @@ fn remaining_from_used_ratio(value: Option<&Value>) -> Option<f64> {
 /// Kimi Code keys have no fixed prefix; the shared base check trims
 /// surrounding whitespace and rejects foreign formats and invalid characters.
 fn validate_key(key: &str) -> Result<&str> {
-    validate_api_key_allowing(key, &["sk-"])
+    validate_api_key_allowing(key, &["sk-kimi-", "sk-"])
 }
 
 #[cfg(test)]
@@ -549,6 +548,7 @@ mod tests {
         assert!(validate_key("hf_abcdefgh123456").is_err());
         // "sk-..." is allowed: Kimi Code's key format is undocumented.
         assert!(validate_key("sk-abcdefgh123456").is_ok());
+        assert!(validate_key("sk-kimi-abcdefgh123456").is_ok());
         assert!(validate_key("ghp_abcdefgh1234").is_err());
         assert!(validate_key("kurz").is_err());
         assert!(validate_key("kimi 0123456789").is_err());

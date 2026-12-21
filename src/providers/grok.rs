@@ -11,6 +11,8 @@
 //! `grok usage` exists since 1.0.14. Older versions are never called with it,
 //! because they would treat the words as a prompt.
 
+use std::path::PathBuf;
+
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -27,9 +29,17 @@ pub struct Grok {
 impl Default for Grok {
     fn default() -> Self {
         Grok {
-            cli: UsageCli::new("grok", (1, 0, 14), &[r".grok\bin", r".local\bin"]),
+            cli: UsageCli::new("grok", (1, 0, 14), locations),
         }
     }
+}
+
+/// The official installer (x.ai/cli/install.ps1) uses `~/.grok/bin`.
+fn locations() -> Vec<PathBuf> {
+    dirs::home_dir()
+        .map(|home| home.join(".grok").join("bin").join("grok.exe"))
+        .into_iter()
+        .collect()
 }
 
 #[async_trait]
@@ -56,11 +66,7 @@ impl Provider for Grok {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        let output = self.cli.usage_json().await?;
-        match serde_json::from_value::<Output>(output) {
-            Ok(output) => output.into_usage(),
-            Err(_) => Err(self.cli.unexpected()),
-        }
+        self.cli.usage::<Output>().await?.into_usage()
     }
 }
 
@@ -74,7 +80,7 @@ struct Output {
     resets_at: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pay_as_you_go: Option<PayAsYouGo>,
-    /// serde turns `null` into `None`, so `Some` always means "incomplete".
+    /// `null` (or `false`) = complete.
     partial_failure: Option<serde_json::Value>,
 }
 
@@ -86,17 +92,20 @@ struct PayAsYouGo {
 }
 
 impl PayAsYouGo {
-    /// Switched on in any form ("unlimited", with a limit ...).
+    /// Only the mode "unlimited" is known to mean "can be used". For any other
+    /// mode nothing is shown rather than something wrong.
     fn into_extra(self) -> Option<ExtraUsage> {
-        let mode = self.mode.unwrap_or_default().to_ascii_lowercase();
-        if matches!(mode.as_str(), "" | "off" | "none" | "disabled") {
+        if self.mode.as_deref() != Some("unlimited") {
             return None;
         }
-        let used = self.used_cents.filter(|c| c.is_finite() && *c >= 0.0)?;
+        let used = self.used_cents.filter(|c| c.is_finite() && *c >= 0.0);
         Some(ExtraUsage {
-            active: true,
+            active: Some(true),
             remaining_fraction: None,
-            detail: tr!("{} genutzt", "{} used", format_money(used / 100.0, None)),
+            detail: match used {
+                Some(cents) => tr!("{} genutzt", "{} used", format_money(cents / 100.0, None)),
+                None => trs!("eingeschaltet", "switched on").to_string(),
+            },
         })
     }
 }
@@ -110,7 +119,8 @@ impl Output {
             ))
             .into());
         }
-        if self.status != "ok" || self.partial_failure.is_some() {
+        let incomplete = self.partial_failure.is_some_and(|v| v != false);
+        if self.status != "ok" || incomplete {
             bail!(tr!(
                 "Grok konnte das Kontingent gerade nicht abrufen",
                 "Grok could not fetch the quota right now"
@@ -167,7 +177,10 @@ mod tests {
         assert!(err.is::<NotConfigured>());
         assert!(parse(r#"{"status":"ok","usedPercent":5,"partialFailure":"stale"}"#).is_err());
         // Missing percentage is unknown, not 0 % or 100 %.
-        let usage = parse(r#"{"status":"ok","payAsYouGo":{"mode":"off"}}"#).unwrap();
+        let usage = parse(
+            r#"{"status":"ok","payAsYouGo":{"mode":"blocked","usedCents":5},"partialFailure":false}"#,
+        )
+        .unwrap();
         assert_eq!(usage.windows[0].remaining_fraction, None);
         assert!(usage.extra.is_none());
         // Session statistics of older versions have no `status`.

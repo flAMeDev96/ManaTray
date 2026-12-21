@@ -81,8 +81,9 @@ impl Provider for OpenRouter {
 
         let response = self.get(CREDITS_URL, &key).await?;
         let credits = match response.status() {
-            // Expected for normal keys: only the account balance is missing.
-            StatusCode::FORBIDDEN => None,
+            // Expected for normal keys: only the account balance is missing. (The key
+            // itself is valid, otherwise the first request would have failed.)
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => None,
             status => {
                 check_status(status, HOST)?;
                 Some(read_json_limited::<Envelope<Credits>>(response).await?.data)
@@ -122,7 +123,11 @@ struct FreeRequests {
 
 /// Remaining share when the API reports what is *left* (not what is used).
 fn share_left(left: f64, limit: f64) -> Option<f64> {
-    remaining_from_used_ratio((1.0 - left / limit).max(0.0))
+    let used = 1.0 - left / limit;
+    // `max` would turn NaN into 0 ("nothing used"), so check first.
+    used.is_finite()
+        .then(|| remaining_from_used_ratio(used.max(0.0)))
+        .flatten()
 }
 
 fn into_usage(key: KeyInfo, credits: Option<Credits>, now: DateTime<Utc>) -> ProviderUsage {
@@ -148,8 +153,9 @@ fn into_usage(key: KeyInfo, credits: Option<Credits>, now: DateTime<Utc>) -> Pro
         windows.push(UsageWindow {
             amount: Some(money(left)),
             // Everything ever bought is no meaningful 100 %, so there is no
-            // percentage – except when nothing is left.
-            remaining_fraction: (left <= 0.0).then_some(0.0),
+            // percentage – except when bought credit is used up. (Never bought
+            // any: nothing is used up, the free models still work.)
+            remaining_fraction: (total > 0.0 && left <= 0.0).then_some(0.0),
             ..window(trs!("Guthaben", "Balance"))
         });
     }
@@ -262,6 +268,14 @@ mod tests {
             Some(r#"{"data": {"total_credits": 10, "total_usage": 10}}"#),
         );
         assert_eq!(empty.windows[0].remaining_fraction, Some(0.0));
+
+        let never_bought = usage(
+            unlimited,
+            Some(r#"{"data": {"total_credits": 0, "total_usage": 0}}"#),
+        );
+        assert_eq!(never_bought.windows[0].remaining_fraction, None);
+        assert_eq!(share_left(f64::NAN, 10.0), None);
+        assert_eq!(share_left(12.0, 10.0), Some(1.0));
     }
 
     #[test]

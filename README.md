@@ -159,7 +159,7 @@ Open **Settings → Sign-ins**.
 
 - **Claude, ChatGPT, Antigravity** use the sign-in of their official CLI (Claude Code, Codex CLI, `agy`). If you are not signed in, the *Sign in* button in the provider's row (or in its error message) starts the CLI's own login in a console window and your browser opens.
   Claude Code's access token is short-lived (a few hours) and is renewed by Claude Code whenever you use it. ManaTray never renews it itself, so after a longer break you may need to click *Sign in again*.
-- **Grok, Muse Code** work the same way with their CLIs. ManaTray asks the CLI for the quota (`grok usage --json`, `muse usage --json`) and never sees the login itself. The CLI must be installed as an `.exe`.
+- **Grok, Muse Code** work the same way with their CLIs. ManaTray asks the CLI for the quota (`grok usage --json`, `muse usage --json`) and never sees the login itself.
 - **All other providers:** click the provider's row, then *Open key page* (GitHub and Hugging Face: *Create token (pre-filled)*), create a key there and paste it into the field. Keys are stored in the Windows Credential Manager, never in a file.
 
 **Flyout and widget.** By default the panel opens at the tray and closes when you click elsewhere. Drag it by its title bar to turn it into a widget: it stays open where you put it – also on another monitor – and reappears there after a restart. The pin button switches back and forth. If that monitor is gone later (e.g. laptop without dock), the panel opens at the tray again.

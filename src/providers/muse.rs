@@ -12,6 +12,9 @@
 //! The web endpoint used by other tools is deliberately avoided: it creates an
 //! API key with every request, and ManaTray only reads.
 
+use std::path::PathBuf;
+use std::time::SystemTime;
+
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -28,9 +31,30 @@ pub struct Muse {
 impl Default for Muse {
     fn default() -> Self {
         Muse {
-            cli: UsageCli::new("muse", (1, 4, 13), &[r".muse\bin", r".local\bin"]),
+            cli: UsageCli::new("muse", (1, 4, 13), locations),
         }
     }
+}
+
+/// The official installer (dev.meta.ai/install.ps1) puts a `muse.cmd` into
+/// `%LOCALAPPDATA%\Programs\muse`, which starts the real program next to it:
+/// `muse-bin-<version>.exe`. Newest first, because old versions can remain.
+fn locations() -> Vec<PathBuf> {
+    let Some(dir) = dirs::data_local_dir().map(|d| d.join("Programs").join("muse")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("muse-bin-") && name.ends_with(".exe")
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 #[async_trait]
@@ -57,11 +81,7 @@ impl Provider for Muse {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        let output = self.cli.usage_json().await?;
-        match serde_json::from_value::<Output>(output) {
-            Ok(output) => output.into_usage(),
-            Err(_) => Err(self.cli.unexpected()),
-        }
+        self.cli.usage::<Output>().await?.into_usage()
     }
 }
 

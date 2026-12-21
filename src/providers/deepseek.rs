@@ -73,8 +73,7 @@ impl Provider for DeepSeek {
 #[derive(Deserialize)]
 struct BalanceResponse {
     is_available: Option<bool>,
-    #[serde(default)]
-    balance_infos: Vec<Balance>,
+    balance_infos: Option<Vec<Balance>>,
 }
 
 #[derive(Deserialize)]
@@ -86,11 +85,12 @@ struct Balance {
 
 impl BalanceResponse {
     fn into_usage(self) -> Result<ProviderUsage> {
-        let single = self.balance_infos.len() == 1;
+        // `null` counts like an empty list.
+        let balances = self.balance_infos.unwrap_or_default();
+        let single = balances.len() == 1;
         // The account cannot be used any more: show it as used up (red).
         let empty = (self.is_available == Some(false)).then_some(0.0);
-        let windows: Vec<UsageWindow> = self
-            .balance_infos
+        let windows: Vec<UsageWindow> = balances
             .into_iter()
             .filter_map(|b| {
                 let total = number(b.total_balance.as_ref()?)?;
@@ -169,13 +169,14 @@ mod tests {
         assert_eq!(usage.windows.len(), 2);
         assert_eq!(usage.windows[1].label, "Guthaben (CNY)");
         assert_eq!(usage.windows[0].remaining_fraction, Some(0.0));
-        assert!(parse(r#"{"is_available": true}"#).is_err());
+        assert!(parse(r#"{"is_available": true, "balance_infos": null}"#).is_err());
     }
 
     #[test]
-    fn rejects_openrouter_keys() {
+    fn rejects_other_providers_keys() {
         // Made-up values.
         assert!(validate_key("sk-abcdefgh12345678").is_ok());
         assert!(validate_key("sk-or-v1-abcdefgh1234").is_err());
+        assert!(validate_key("sk-kimi-abcdefgh1234").is_err());
     }
 }

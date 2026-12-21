@@ -419,15 +419,20 @@ impl ExtraUsageInfo {
 
         let remaining_fraction = match (used, limit) {
             (Some(u), Some(l)) if l > 0.0 => super::common::remaining_from_used_ratio(u / l),
+            // A limit of 0 allows nothing.
+            (_, Some(_)) => Some(0.0),
             _ => None,
         };
+        // Compare the amounts, not the rounded share: one cent left is still usable.
+        let limit_reached = self.spend_limit_reached == Some(true)
+            || limit.is_some_and(|l| used.unwrap_or(0.0) >= l);
         let detail = match (used, limit) {
             (Some(u), Some(l)) => tr!("{} von {} genutzt", "{} of {} used", money(u), money(l)),
             (Some(u), None) => tr!("{} genutzt", "{} used", money(u)),
             _ => trs!("eingeschaltet", "switched on").to_string(),
         };
         Some(ExtraUsage {
-            active: self.spend_limit_reached != Some(true) && remaining_fraction != Some(0.0),
+            active: Some(!limit_reached),
             remaining_fraction,
             detail,
         })
@@ -638,12 +643,17 @@ mod tests {
         // Without a limit: only the amount.
         let open = usage(r#"{"is_enabled": true, "used_credits": 0, "monthly_limit": null}"#);
         let extra = open.extra.unwrap();
-        assert!(extra.active && extra.remaining_fraction.is_none());
+        assert!(extra.active == Some(true) && extra.remaining_fraction.is_none());
         assert_eq!(extra.detail, "0,00 USD genutzt");
 
         // Limit reached: visible, but not usable.
-        let full = usage(r#"{"is_enabled": true, "used_credits": 5000, "monthly_limit": 5000}"#);
-        assert!(!full.runs_on_extra() && full.extra.is_some());
+        for (used, limit, usable) in [(5000, 5000, false), (0, 0, false), (49_999, 50_000, true)] {
+            let usage = usage(&format!(
+                r#"{{"is_enabled": true, "used_credits": {used}, "monthly_limit": {limit}}}"#
+            ));
+            assert!(usage.extra.is_some());
+            assert_eq!(usage.runs_on_extra(), usable, "{used} of {limit}");
+        }
 
         // Switched off, or a changed format: no line, windows unaffected.
         for json in [r#"{"is_enabled": false}"#, r#"{"is_enabled": "ja"}"#, "[]"] {
