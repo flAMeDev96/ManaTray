@@ -19,7 +19,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::cli_tool::UsageCli;
+use super::cli_tool::{UsageCli, UsageOutput};
 use super::common::{from_millis, plan_name, remaining_from_used_percent};
 use super::{NotConfigured, Provider};
 use crate::model::{ProviderUsage, UsageWindow};
@@ -83,6 +83,10 @@ impl Provider for Muse {
     async fn fetch(&self) -> Result<ProviderUsage> {
         self.cli.usage::<Output>().await?.into_usage()
     }
+
+    fn signed_in(&self) {
+        self.cli.breaker.signed_in();
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,6 +130,18 @@ fn no_data() -> anyhow::Error {
         "Muse meldet gerade keine Kontingentdaten",
         "Muse reports no quota data right now"
     ))
+}
+
+impl UsageOutput for Output {
+    /// Every field is optional, so any JSON object would parse.
+    fn recognized(&self) -> bool {
+        let has_window = |a: &Allowance| a.window.is_some() || a.weekly.is_some();
+        self.allowance.as_ref().is_some_and(has_window)
+            || matches!(
+                self.reason.as_deref(),
+                Some("no_allowance" | "api_key" | "server_sent_no_usage")
+            )
+    }
 }
 
 impl Output {
@@ -208,5 +224,10 @@ mod tests {
         assert!(none("api_key").is::<NotConfigured>());
         assert!(!none("server_sent_no_usage").is::<NotConfigured>());
         assert!(parse(r#"{"allowance":{}}"#).is_err());
+
+        let recognized = |json: &str| serde_json::from_str::<Output>(json).unwrap().recognized();
+        assert!(recognized(r#"{"allowance":null,"reason":"no_allowance"}"#));
+        assert!(!recognized(r#"{"response":"Hallo"}"#));
+        assert!(!recognized(r#"{"reason":"stop"}"#));
     }
 }

@@ -325,6 +325,9 @@ async fn start_login(
     tauri::async_runtime::spawn_blocking(move || {
         let ok = child.wait().is_ok_and(|status| status.success());
         state.end_login(&target);
+        if ok {
+            state.signed_in(&card_id);
+        }
         let _ = app.emit("login-finished", LoginFinished { card_id, ok });
         let _ = app.emit("snapshot", state.snapshot());
         state.refresh_now.notify_one();

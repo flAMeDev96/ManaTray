@@ -128,6 +128,13 @@ impl AppState {
         true
     }
 
+    /// Tells the provider of this card that the sign-in was successful.
+    pub fn signed_in(&self, card_id: &str) {
+        if let Some(provider) = self.providers.iter().find(|p| p.id() == card_id) {
+            provider.signed_in();
+        }
+    }
+
     pub fn end_login(&self, target: &str) {
         self.logins.lock().unwrap().remove(target);
     }

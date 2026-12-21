@@ -8,12 +8,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::process::Command;
 
 use super::NotConfigured;
+use super::breaker::{Breaker, Cost, Installed, cost, find_json, has_text_answer};
 
 /// What went wrong when running a tool. `name` is only for the message.
 #[derive(Debug)]
@@ -117,48 +118,31 @@ pub async fn run(
     Ok(stdout)
 }
 
-/// A program file together with its modification time: after an update of the
-/// tool this no longer matches, and everything is checked again.
-#[derive(Clone, PartialEq)]
-struct Installed {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-}
-
 /// A tool whose usage command exists only from a certain version on.
 ///
 /// Two safeguards, because an unexpected tool could take "usage" as a prompt for
 /// the model, which would consume quota:
 /// - The version is checked before the first call.
-/// - A timeout or an answer that is not JSON stops further calls until the tool
-///   is updated or ManaTray restarted ("tripped breaker", as for agy).
+/// - Unclear answers pause polling, a free text answer stops it (see breaker.rs).
 pub struct UsageCli {
     /// Program name without ".exe", e.g. "grok".
     name: &'static str,
     min_version: (u32, u32, u32),
     /// Finds the usual install locations, checked before PATH.
     locations: fn() -> Vec<PathBuf>,
+    /// Program file whose version is new enough.
     checked: Mutex<Option<Installed>>,
-    tripped: Mutex<Option<Installed>>,
+    pub breaker: Breaker,
+}
+
+/// The parsed output of a usage command.
+pub trait UsageOutput: serde::de::DeserializeOwned {
+    /// Is this clearly an answer of the usage command (quota data or a known
+    /// reason why there is none) and not just any JSON?
+    fn recognized(&self) -> bool;
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Trips the breaker when dropped, unless disarmed. Also covers the case that
-/// the whole fetch is cancelled while the tool is running.
-struct TripOnDrop<'a> {
-    breaker: &'a Mutex<Option<Installed>>,
-    program: Option<Installed>,
-}
-
-impl Drop for TripOnDrop<'_> {
-    fn drop(&mut self) {
-        // `take` moves the value out; `None` (disarmed) leaves the breaker alone.
-        if let Some(program) = self.program.take() {
-            *self.breaker.lock().unwrap() = Some(program);
-        }
-    }
-}
 
 impl UsageCli {
     pub fn new(
@@ -171,7 +155,7 @@ impl UsageCli {
             min_version,
             locations,
             checked: Mutex::new(None),
-            tripped: Mutex::new(None),
+            breaker: Breaker::default(),
         }
     }
 
@@ -192,44 +176,58 @@ impl UsageCli {
 
     /// Runs `<tool> usage --json` and reads the answer as `T`. A failed run that
     /// still printed JSON also counts: the tools report "no subscription" that way.
-    pub async fn usage<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+    pub async fn usage<T: UsageOutput>(&self) -> Result<T> {
         let name = self.name;
         let program = self.checked_program().await?;
-        let mut guard = TripOnDrop {
-            breaker: &self.tripped,
-            program: Some(program.clone()),
-        };
+        let call = self.breaker.start(name, &program)?;
         let result = run(name, &program.path, &["usage", "--json"], TIMEOUT).await;
         let (stdout, succeeded) = match result {
             Ok(stdout) => (stdout, true),
-            // Failed cleanly (e.g. not signed in, offline): nothing was consumed.
             Err(RunError {
                 kind: RunErrorKind::Exit { stdout, .. },
                 ..
             }) => (stdout, false),
             Err(err) => {
-                if matches!(err.kind, RunErrorKind::Spawn(_)) {
-                    guard.program = None;
+                match err.kind {
+                    RunErrorKind::Timeout => call.unclear(),
+                    _ => call.failed(),
                 }
                 return Err(err.into());
             }
         };
-        // The inner serde message is dropped: it could quote the output.
-        match serde_json::from_str(stdout.trim()) {
-            Ok(value) => {
-                guard.program = None;
-                Ok(value)
-            }
-            Err(_) => {
-                if !succeeded {
-                    guard.program = None;
-                }
-                bail!(tr!(
-                    "{name} liefert keine Kontingentdaten – angemeldet und aktuell?",
-                    "{name} returned no quota data – signed in and up to date?"
-                ))
-            }
+
+        let json = find_json(&stdout);
+        // Used tokens, or free text although JSON was requested: that is the
+        // answer of a model, not of the usage command.
+        let spent = match &json {
+            Some(value) => cost(value) == Cost::Spent || (succeeded && has_text_answer(value)),
+            None => succeeded && !stdout.trim().is_empty(),
+        };
+        if spent {
+            call.spent();
+            bail!(tr!(
+                "{name} hat die Abfrage als Prompt behandelt – Abfragen gestoppt",
+                "{name} treated the query as a prompt – polling stopped"
+            ));
         }
+        // The inner serde message is dropped: it could quote the output.
+        let output = json
+            .and_then(|value| serde_json::from_value::<T>(value).ok())
+            .filter(T::recognized);
+        if let Some(output) = output {
+            call.answered();
+            return Ok(output);
+        }
+        if succeeded {
+            call.unclear();
+        } else {
+            // E.g. offline or not signed in.
+            call.failed();
+        }
+        bail!(tr!(
+            "{name} liefert keine Kontingentdaten – angemeldet und aktuell?",
+            "{name} returned no quota data – signed in and up to date?"
+        ))
     }
 
     async fn checked_program(&self) -> Result<Installed> {
@@ -238,18 +236,9 @@ impl UsageCli {
             "Kommandozeilenprogramm nicht installiert",
             "Command-line tool not installed"
         )))?;
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let program = Installed { path, modified };
-        // Each lock is released at the end of its statement (never held across `.await`).
-        if self.tripped.lock().unwrap().as_ref() == Some(&program) {
-            bail!(tr!(
-                "Abfragen gestoppt: {name} hat zuletzt unklar geantwortet. \
-                 {name} aktualisieren oder ManaTray neu starten",
-                "Polling stopped: {name} gave an unclear response last time. \
-                 Update {name} or restart ManaTray"
-            ));
-        }
-        if modified.is_some() && self.checked.lock().unwrap().as_ref() == Some(&program) {
+        let program = Installed::at(&path);
+        // The lock is released at the end of the condition (never held across `.await`).
+        if program.modified.is_some() && self.checked.lock().unwrap().as_ref() == Some(&program) {
             return Ok(program);
         }
         let version = run(name, &program.path, &["--version"], TIMEOUT).await?;
@@ -352,26 +341,5 @@ mod tests {
         };
         assert!(err.printed());
         assert!(!format!("{err:?} {err}").contains("geheim"));
-    }
-
-    #[test]
-    fn breaker_trips_unless_disarmed() {
-        let breaker = Mutex::new(None);
-        let program = Installed {
-            path: PathBuf::from("x.exe"),
-            modified: None,
-        };
-        let mut guard = TripOnDrop {
-            breaker: &breaker,
-            program: Some(program.clone()),
-        };
-        guard.program = None;
-        drop(guard);
-        assert!(breaker.lock().unwrap().is_none());
-        drop(TripOnDrop {
-            breaker: &breaker,
-            program: Some(program.clone()),
-        });
-        assert!(breaker.lock().unwrap().as_ref() == Some(&program));
     }
 }

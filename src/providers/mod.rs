@@ -2,6 +2,7 @@
 //! `Provider` trait. Adding a provider = new file + entry in `all()`.
 
 mod antigravity;
+mod breaker;
 mod claude;
 mod cli_tool;
 mod codex;
@@ -146,6 +147,8 @@ pub trait Provider: Send + Sync {
     fn supports_login(&self) -> bool {
         false
     }
+    /// Called after a successful sign-in for this card, e.g. to end a pause.
+    fn signed_in(&self) {}
     /// Reads the current quota. Must not consume quota itself.
     async fn fetch(&self) -> Result<ProviderUsage>;
 }

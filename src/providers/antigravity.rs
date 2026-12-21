@@ -7,16 +7,19 @@
 //! consume quota. Therefore, several safeguards are in place:
 //! - Check the version before ever invoking `/usage` (re-check whenever
 //!   the agy binary changes, e.g. after an update).
-//! - Inspect the usage counters in the response first, regardless of the rest.
-//! - Any unclear response (timeout, invalid JSON, unexpected format)
-//!   stops further calls until the app is restarted.
+//! - Inspect the usage counters in the response first, regardless of the rest:
+//!   used turns or tokens stop further calls (see breaker.rs).
+//! - Unclear responses (e.g. a timeout) pause polling for a while.
+//!
+//! Without a network connection agy exits with code 1 and prints JSON with
+//! `status` "ERROR" and all counters 0. That is an ordinary error: polling
+//! simply continues with the next refresh.
 //!
 //! Error messages never include raw agy output, only our own text.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -24,6 +27,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use super::Provider;
+use super::breaker::{Breaker, Cost, Installed, cost, find_json, has_text_answer};
 use super::cli_tool::{RunError, RunErrorKind, parse_version, version_at_least};
 use crate::model::{ProviderUsage, UsageWindow};
 
@@ -33,32 +37,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Antigravity {
-    /// Verified agy binary (absolute path + file modification time). If the
-    /// file changes, the version is re-checked. We never hold the Mutex across an `.await`.
-    checked: Mutex<Option<CheckedAgy>>,
-    /// "Tripped breaker": After an unclear response, we stop calling agy until
-    /// the app is restarted. `AtomicBool` is a bool that multiple threads can
-    /// safely read and set without a Mutex.
-    tripped: AtomicBool,
+    /// Verified agy binary. If the file changes, the version is re-checked.
+    /// We never hold the Mutex across an `.await`.
+    checked: Mutex<Option<Installed>>,
+    breaker: Breaker,
 }
-
-#[derive(Clone)]
-struct CheckedAgy {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-}
-
-/// Custom error type for "agy treated /usage as a prompt".
-#[derive(Debug)]
-struct QuotaSpent(String);
-
-impl std::fmt::Display for QuotaSpent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for QuotaSpent {}
 
 #[async_trait]
 impl Provider for Antigravity {
@@ -88,14 +71,6 @@ impl Provider for Antigravity {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        if self.tripped.load(Ordering::Relaxed) {
-            bail!(tr!(
-                "Abfragen gestoppt: agy hat zuletzt unklar geantwortet. \
-                 agy prüfen, dann ManaTray neu starten",
-                "Polling stopped: agy gave an unclear response last time. \
-                 Check agy, then restart ManaTray"
-            ));
-        }
         let agy = self.checked_agy().await?;
 
         let args = [
@@ -106,71 +81,60 @@ impl Provider for Antigravity {
             "--output-format",
             "json",
         ];
-        // If this future is dropped mid-run (e.g. the refresh loop's overall
-        // timeout), the guard trips the breaker: we cannot know what agy did.
-        let guard = TripOnDrop(&self.tripped);
-        let result = run(&agy, &args).await;
-        std::mem::forget(guard); // finished normally: the cases below decide
-        let stdout = match result {
-            Ok(stdout) => stdout,
-            // A timeout on /usage (normally ~3 s) suggests a model call:
-            // stop as a precaution.
-            Err(err) if err.kind == RunErrorKind::Timeout => {
-                self.tripped.store(true, Ordering::Relaxed);
-                bail!(tr!(
-                    "agy hat nicht rechtzeitig geantwortet – Abfragen vorsorglich gestoppt",
-                    "agy did not respond in time – polling stopped as a precaution"
-                ));
-            }
-            // Failed, but printed something: we cannot tell what agy did
-            // (maybe a model reply), so stop as a precaution too. A failure
-            // without output (e.g. offline) is just a normal, transient error.
-            Err(err) if err.printed() => {
-                self.tripped.store(true, Ordering::Relaxed);
-                return Err(anyhow::Error::from(err).context(tr!(
-                    "unklare Antwort von agy – Abfragen vorsorglich gestoppt",
-                    "unclear response from agy – polling stopped as a precaution"
-                )));
-            }
-            Err(err) => return Err(err.into()),
+        let call = self.breaker.start("agy", &agy)?;
+        let result = run(&agy.path, &args).await;
+
+        let verdict = match result {
+            Ok(stdout) => evaluate(&stdout, true),
+            Err(err) => match err.kind {
+                RunErrorKind::Exit { ref stdout, .. } if err.printed() => evaluate(stdout, false),
+                // `/usage` ignores the print timeout, so a hanging connection ends here.
+                RunErrorKind::Timeout => Verdict::Unclear(err.into()),
+                // Not started, or failed without output: nothing was consumed.
+                _ => Verdict::Failed(err.into()),
+            },
         };
-
-        // agy ran successfully: anything that is not clearly a quota
-        // response trips the breaker.
-        parse_usage(&stdout).inspect_err(|_| self.tripped.store(true, Ordering::Relaxed))
+        match verdict {
+            Verdict::Usage(usage) => {
+                call.answered();
+                Ok(usage)
+            }
+            Verdict::Failed(err) => {
+                call.failed();
+                Err(err)
+            }
+            Verdict::Unclear(err) => {
+                call.unclear();
+                Err(err)
+            }
+            Verdict::Spent(err) => {
+                call.spent();
+                Err(err)
+            }
+        }
     }
-}
 
-/// Sets the breaker when dropped; `mem::forget` disarms it.
-struct TripOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for TripOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+    fn signed_in(&self) {
+        self.breaker.signed_in();
     }
 }
 
 impl Antigravity {
-    /// Path to a verified agy binary. Served from cache if the file is unchanged,
+    /// A verified agy binary. Served from cache if the file is unchanged,
     /// otherwise re-discovered and version-checked.
-    async fn checked_agy(&self) -> Result<PathBuf> {
+    async fn checked_agy(&self) -> Result<Installed> {
         // Grab a copy from the Mutex and immediately release the lock.
         let cached = self.checked.lock().unwrap().clone();
-        if let Some(c) = cached
-            && c.modified.is_some()
-            && modified_time(&c.path) == c.modified
+        if let Some(agy) = cached
+            && agy.modified.is_some()
+            && Installed::at(&agy.path) == agy
         {
-            return Ok(c.path);
+            return Ok(agy);
         }
-        let checked = find_checked_binary().await?;
-        let path = checked.path.clone();
-        *self.checked.lock().unwrap() = Some(checked);
-        Ok(path)
+        let agy = find_checked_binary().await?;
+        *self.checked.lock().unwrap() = Some(agy.clone());
+        Ok(agy)
     }
-}
-
-fn modified_time(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Login command for agy (`agy login`, opens the browser).
@@ -222,7 +186,7 @@ fn candidates() -> Vec<PathBuf> {
 
 /// First agy binary found with a sufficient version.
 /// An outdated first installation does not hide a newer one later in the list.
-async fn find_checked_binary() -> Result<CheckedAgy> {
+async fn find_checked_binary() -> Result<Installed> {
     let mut last_error: Option<anyhow::Error> = None;
     for path in candidates() {
         match run(&path, &["--version"]).await {
@@ -249,8 +213,7 @@ async fn find_checked_binary() -> Result<CheckedAgy> {
                     )));
                     continue;
                 }
-                let modified = modified_time(&path);
-                return Ok(CheckedAgy { path, modified });
+                return Ok(Installed::at(&path));
             }
             Err(err) => last_error = Some(err.into()),
         }
@@ -306,64 +269,76 @@ struct AgyBucket {
     reset_time: Option<serde_json::Value>,
 }
 
-/// Largest token counter in the `usage` object (all numeric fields, regardless of name).
-/// Any value > 0 means a model was called.
-fn spent_tokens(value: &serde_json::Value) -> u64 {
-    value
-        .get("usage")
-        .and_then(serde_json::Value::as_object)
-        .map(|usage| {
-            usage
-                .values()
-                .filter_map(serde_json::Value::as_u64)
-                .max()
-                .unwrap_or(0)
-        })
-        .unwrap_or(0)
+/// Result of a `/usage` call, see breaker.rs for the consequences.
+enum Verdict {
+    Usage(ProviderUsage),
+    /// Ordinary error, nothing consumed.
+    Failed(anyhow::Error),
+    /// We cannot tell whether something was consumed.
+    Unclear(anyhow::Error),
+    /// agy treated `/usage` as a prompt.
+    Spent(anyhow::Error),
 }
 
-fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
-    // Ignore anything before the first `{` just in case (e.g. warning messages).
-    let json = &stdout[stdout
-        .find('{')
-        .with_context(|| tr!("keine JSON-Ausgabe von agy", "No JSON output from agy"))?..];
-    // Parse as untyped JSON first so usage counters are still checked even if
-    // the rest of the response has an unexpected format.
-    // Discard the inner serde message (it might quote agy output).
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|_| {
-        anyhow::anyhow!(tr!(
+/// Judges the output of agy. `succeeded`: exit code 0.
+fn evaluate(stdout: &str, succeeded: bool) -> Verdict {
+    // Untyped JSON first, so the counters are checked even if the rest of the
+    // response has an unexpected format.
+    let Some(value) = find_json(stdout) else {
+        return Verdict::Unclear(anyhow::anyhow!(tr!(
             "agy-Ausgabe ist kein gültiges JSON",
             "agy output is not valid JSON"
-        ))
-    })?;
+        )));
+    };
 
-    let turns = value
-        .get("num_turns")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let tokens = spent_tokens(&value);
-    if turns > 0 || tokens > 0 {
-        return Err(QuotaSpent(tr!(
-            "agy hat /usage als Prompt behandelt ({turns} Turns, {tokens} Tokens) – Abfragen gestoppt",
-            "agy treated /usage as a prompt ({turns} turns, {tokens} tokens) – polling stopped"
-        ))
-        .into());
+    let cost = cost(&value);
+    if cost == Cost::Spent {
+        return Verdict::Spent(anyhow::anyhow!(tr!(
+            "agy hat /usage als Prompt behandelt – Abfragen gestoppt",
+            "agy treated /usage as a prompt – polling stopped"
+        )));
     }
+    if !succeeded {
+        let error = anyhow::anyhow!(tr!(
+            "agy konnte das Kontingent gerade nicht abrufen (offline oder nicht angemeldet?)",
+            "agy could not fetch the quota right now (offline or not signed in?)"
+        ));
+        let reported = value.get("status").and_then(serde_json::Value::as_str) == Some("ERROR");
+        return if reported && cost == Cost::Free {
+            Verdict::Failed(error)
+        } else {
+            Verdict::Unclear(error)
+        };
+    }
+    // Without `command`, agy answered in free text instead of running the command.
+    // Only harmless if the counters prove that no model was involved.
+    let no_command = value.get("command").is_none_or(serde_json::Value::is_null);
+    if no_command && cost != Cost::Free && has_text_answer(&value) {
+        return Verdict::Spent(anyhow::anyhow!(tr!(
+            "agy hat keine Kontingentdaten, sondern eine Textantwort geliefert – Abfragen gestoppt",
+            "agy returned a text response instead of quota data – polling stopped"
+        )));
+    }
+    match (parse_usage(value), cost) {
+        (Ok(usage), _) => Verdict::Usage(usage),
+        (Err(err), Cost::Free) => Verdict::Failed(err),
+        (Err(err), _) => Verdict::Unclear(err),
+    }
+}
 
+fn parse_usage(value: serde_json::Value) -> Result<ProviderUsage> {
     let out: AgyOutput = serde_json::from_value(value).map_err(|_| {
         anyhow::anyhow!(tr!(
             "agy-Antwort hat ein unerwartetes Format",
             "agy response has an unexpected format"
         ))
     })?;
-    // Without `command`, agy probably answered in free text instead of running the command.
-    let Some(command) = out.command else {
-        return Err(QuotaSpent(tr!(
-            "agy hat keine Kontingentdaten, sondern eine Textantwort geliefert – Abfragen gestoppt",
-            "agy returned a text response instead of quota data – polling stopped"
-        ))
-        .into());
-    };
+    let command = out.command.with_context(|| {
+        tr!(
+            "agy hat keine Kontingentdaten geliefert",
+            "agy returned no quota data"
+        )
+    })?;
     if command.name != "usage" {
         bail!(tr!(
             "agy hat einen unerwarteten Befehl beantwortet",
@@ -478,7 +453,9 @@ mod tests {
 
     #[test]
     fn parses_sample() {
-        let usage = parse_usage(SAMPLE).unwrap();
+        let Verdict::Usage(usage) = evaluate(SAMPLE, true) else {
+            panic!("quota data expected");
+        };
         assert_eq!(usage.windows.len(), 4);
 
         let first = &usage.windows[0];
@@ -504,41 +481,93 @@ mod tests {
         assert_eq!(lowest.group.as_deref(), Some("Gemini Models"));
     }
 
+    /// Short name of the verdict, for comparing in the tests below.
+    fn verdict(stdout: &str, succeeded: bool) -> &'static str {
+        match evaluate(stdout, succeeded) {
+            Verdict::Usage(_) => "usage",
+            Verdict::Failed(_) => "failed",
+            Verdict::Unclear(_) => "unclear",
+            Verdict::Spent(_) => "spent",
+        }
+    }
+
+    /// Measured with agy 1.6.1 without a network connection (exit code 1).
+    const OFFLINE: &str = r#"{"conversation_id":"","status":"ERROR","response":"",
+      "error":"/usage failed: retrieving quota summary: geheim","duration_seconds":0,"num_turns":0,
+      "usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},
+      "finished_reason":"error"}"#;
+
     #[test]
-    fn rejects_prompt_answer() {
-        let spent = r#"{"num_turns":1,"usage":{"total_tokens":1200},"response":"Hier ist..."}"#;
-        let err = parse_usage(spent).unwrap_err();
-        assert!(err.is::<QuotaSpent>());
-
-        // Only input_tokens reported, total missing: still detect it.
-        let spent = r#"{"num_turns":0,"usage":{"input_tokens":50}}"#;
-        assert!(parse_usage(spent).unwrap_err().is::<QuotaSpent>());
-
-        // Neither counters nor command: prose response, also trip the breaker.
-        let prose = r#"{"response":"Die Nutzung ist ..."}"#;
-        assert!(parse_usage(prose).unwrap_err().is::<QuotaSpent>());
+    fn network_errors_do_not_stop_polling() {
+        assert_eq!(verdict(OFFLINE, false), "failed");
+        // Same with exit code 0.
+        assert_eq!(verdict(OFFLINE, true), "failed");
+        // Real command, but no groups: nothing consumed either.
+        let empty = r#"{"num_turns":0,"usage":{"total_tokens":0},"command":{"name":"usage","data":{"groups":[]}}}"#;
+        assert_eq!(verdict(empty, true), "failed");
     }
 
     #[test]
-    fn counters_checked_even_if_format_is_unexpected() {
-        // `command.data` is missing, but tokens were spent.
-        // Previously parsing failed earlier and the consumption went unnoticed.
-        let odd = r#"{"num_turns":1,"usage":{"total_tokens":500},"command":{"name":"chat"}}"#;
-        assert!(parse_usage(odd).unwrap_err().is::<QuotaSpent>());
+    fn used_quota_is_detected_with_any_exit_code() {
+        for spent in [
+            r#"{"num_turns":1,"usage":{"total_tokens":1200},"response":"Hier ist..."}"#,
+            // A prompt that failed: one turn, no tokens (measured, exit code 3).
+            r#"{"status":"ERROR","num_turns":1,"usage":{"total_tokens":0}}"#,
+            // Only one counter reported, unknown name, or a decimal number.
+            r#"{"num_turns":0,"usage":{"input_tokens":50}}"#,
+            r#"{"status":"ERROR","num_turns":0,"usage":{"total_tokens":0,"reasoning_tokens":7}}"#,
+            r#"{"num_turns":0,"usage":{"total_tokens":1.0}}"#,
+            // Unexpected format in the rest of the response.
+            r#"{"num_turns":1,"usage":{"total_tokens":500},"command":{"name":"chat"}}"#,
+        ] {
+            assert_eq!(verdict(spent, true), "spent", "{spent}");
+            assert_eq!(verdict(spent, false), "spent", "{spent}");
+        }
+        // Neither counters nor command: a prose response.
+        assert_eq!(
+            verdict(r#"{"response":"Die Nutzung ist ..."}"#, true),
+            "spent"
+        );
+    }
 
-        // Unknown counter name counts too.
-        let odd =
-            r#"{"usage":{"reasoning_tokens":7},"command":{"name":"usage","data":{"groups":[]}}}"#;
-        assert!(parse_usage(odd).unwrap_err().is::<QuotaSpent>());
+    #[test]
+    fn missing_counters_are_not_zero() {
+        for odd in [
+            r#"{"status":"ERROR","usage":{"total_tokens":0}}"#,
+            r#"{"status":"ERROR","num_turns":0}"#,
+            r#"{"status":"ERROR","num_turns":0,"usage":{}}"#,
+            r#"{"status":"ERROR","num_turns":0,"usage":{"total_tokens":null}}"#,
+            r#"{"num_turns":0,"usage":{"total_tokens":0}}"#,
+            "Fehler",
+        ] {
+            assert_eq!(verdict(odd, false), "unclear", "{odd}");
+        }
+        assert_eq!(verdict("kein JSON", true), "unclear");
+        // Success without command and counters, but no text answer either.
+        assert_eq!(verdict("{}", true), "unclear");
+        assert_eq!(
+            verdict(r#"{"status":"ERROR","response":""}"#, true),
+            "unclear"
+        );
     }
 
     #[test]
     fn error_messages_do_not_echo_output() {
-        let err = parse_usage(r#"{"secret": "abc" "#).unwrap_err();
-        assert!(!format!("{err:#}").contains("abc"));
-        let err =
-            parse_usage(r#"{"command":{"name":"geheim-123","data":{"groups":[]}}}"#).unwrap_err();
-        assert!(!format!("{err:#}").contains("geheim-123"));
+        for (stdout, succeeded) in [
+            (r#"{"geheim": "geheim" "#, true),
+            (OFFLINE, false),
+            (
+                r#"{"command":{"name":"geheim","data":{"groups":[]}}}"#,
+                true,
+            ),
+        ] {
+            let (Verdict::Failed(err) | Verdict::Unclear(err) | Verdict::Spent(err)) =
+                evaluate(stdout, succeeded)
+            else {
+                panic!("error expected");
+            };
+            assert!(!format!("{err:#}").contains("geheim"));
+        }
     }
 
     #[test]

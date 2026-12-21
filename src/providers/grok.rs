@@ -17,7 +17,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::cli_tool::UsageCli;
+use super::cli_tool::{UsageCli, UsageOutput};
 use super::common::{format_money, lenient, parse_time, plan_name, remaining_from_used_percent};
 use super::{NotConfigured, Provider};
 use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
@@ -68,6 +68,10 @@ impl Provider for Grok {
     async fn fetch(&self) -> Result<ProviderUsage> {
         self.cli.usage::<Output>().await?.into_usage()
     }
+
+    fn signed_in(&self) {
+        self.cli.breaker.signed_in();
+    }
 }
 
 #[derive(Deserialize)]
@@ -107,6 +111,12 @@ impl PayAsYouGo {
                 None => trs!("eingeschaltet", "switched on").to_string(),
             },
         })
+    }
+}
+
+impl UsageOutput for Output {
+    fn recognized(&self) -> bool {
+        self.status == "modelEndpoint" || self.used_percent.is_some() || self.period.is_some()
     }
 }
 
@@ -183,6 +193,11 @@ mod tests {
         .unwrap();
         assert_eq!(usage.windows[0].remaining_fraction, None);
         assert!(usage.extra.is_none());
+        // Any other JSON with a status is not taken for quota data.
+        let recognized = |json: &str| serde_json::from_str::<Output>(json).unwrap().recognized();
+        assert!(recognized(r#"{"status":"modelEndpoint"}"#));
+        assert!(recognized(r#"{"status":"ok","usedPercent":5}"#));
+        assert!(!recognized(r#"{"status":"ok","text":"Hallo"}"#));
         // Session statistics of older versions have no `status`.
         assert!(serde_json::from_str::<Output>(r#"{"sessions":[]}"#).is_err());
     }
