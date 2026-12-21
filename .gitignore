@@ -8,3 +8,4 @@
 # Local draft/preview files (icon selection), do not publish
 /tools/icon-preview-*.html
 /tools/icon-sheet.ps1
+/design/

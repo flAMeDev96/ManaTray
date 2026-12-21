@@ -442,6 +442,7 @@ impl UsageResponse {
             ));
         }
         Ok(ProviderUsage {
+            extra: None,
             plan: None,
             source: None,
             windows,

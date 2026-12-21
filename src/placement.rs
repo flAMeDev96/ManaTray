@@ -1,4 +1,4 @@
-//! Where the panel is positioned.
+//! Where the panel is positioned, how large it is, and which view it uses.
 //!
 //! Two modes:
 //! - **Flyout** (default): appears by the tray icon and hides as soon as you
@@ -7,8 +7,10 @@
 //!   spot, even on another monitor, and reappears there on the next launch.
 //!   The pin button in the panel switches back to flyout mode.
 //!
-//! Only the position is saved (physical screen coordinates, i.e. real pixels
-//! across the combined virtual screen of all monitors) in `%APPDATA%\ManaTray\panel.json`.
+//! Saved in `%APPDATA%\ManaTray\panel.json`: the position in physical screen
+//! coordinates (real pixels across the combined virtual screen of all monitors)
+//! and the size in logical pixels (independent of the display scale), separately
+//! for the normal and the compact view.
 
 use std::path::PathBuf;
 
@@ -41,26 +43,98 @@ fn path() -> PathBuf {
     crate::config::config_path().with_file_name("panel.json")
 }
 
-/// Saved position, if present and readable (otherwise: flyout).
-pub fn load() -> Option<Placement> {
-    let text = std::fs::read_to_string(path()).ok()?;
-    serde_json::from_str(&text).ok()
+/// Panel size in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
 }
 
-/// Saves the position; `None` deletes it (back to flyout).
-pub fn save(placement: Option<Placement>) -> Result<()> {
-    match placement {
-        Some(p) => {
-            if let Some(dir) = path().parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            crate::config::write_atomic(&path(), &serde_json::to_string(&p)?)
-        }
-        None => match std::fs::remove_file(path()) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
-            _ => Ok(()),
-        },
+/// Default sizes; the normal one matches tauri.conf.json.
+const NORMAL: Size = Size {
+    width: 380.0,
+    height: 600.0,
+};
+const COMPACT: Size = Size {
+    width: 320.0,
+    height: 380.0,
+};
+/// Smallest size (as in tauri.conf.json) and a sane upper limit for the file.
+const MIN: Size = Size {
+    width: 260.0,
+    height: 160.0,
+};
+const MAX: f64 = 4000.0;
+
+impl Size {
+    /// Keep within the limits; `None` for values that are not numbers.
+    fn checked(self) -> Option<Size> {
+        (self.width.is_finite() && self.height.is_finite()).then(|| Size {
+            width: self.width.clamp(MIN.width, MAX),
+            height: self.height.clamp(MIN.height, MAX),
+        })
     }
+
+    /// Shrink to the available work area (also logical pixels), but never
+    /// below the minimum size.
+    pub fn fit_into(self, width: f64, height: f64) -> Size {
+        Size {
+            width: self.width.min(width).max(MIN.width),
+            height: self.height.min(height).max(MIN.height),
+        }
+    }
+}
+
+/// Everything stored in `panel.json`.
+///
+/// `flatten` puts `x` and `y` directly into the outer object, exactly like in
+/// version 0.1.0, so existing files keep working.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    /// Widget position; `None` = flyout at the tray.
+    #[serde(flatten)]
+    pub position: Option<Placement>,
+    /// Compact view (one line per quota)?
+    pub compact: bool,
+    pub size: Option<Size>,
+    pub compact_size: Option<Size>,
+}
+
+impl Saved {
+    /// Size for the current view: chosen by the user or the default.
+    pub fn current_size(&self) -> Size {
+        let (saved, default) = if self.compact {
+            (self.compact_size, COMPACT)
+        } else {
+            (self.size, NORMAL)
+        };
+        saved.and_then(Size::checked).unwrap_or(default)
+    }
+
+    /// Remember a size chosen by the user for the current view.
+    pub fn set_current_size(&mut self, size: Size) {
+        if self.compact {
+            self.compact_size = size.checked();
+        } else {
+            self.size = size.checked();
+        }
+    }
+}
+
+/// Saved state; defaults if the file is missing or unreadable.
+pub fn load() -> Saved {
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(saved: &Saved) -> Result<()> {
+    if let Some(dir) = path().parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::config::write_atomic(&path(), &serde_json::to_string(saved)?)
 }
 
 /// Which of the *currently* connected monitors contains the panel's title bar
@@ -147,10 +221,63 @@ mod tests {
             None
         );
     }
+
     #[test]
-    fn placement_roundtrips_as_json() {
-        let p = Placement { x: -1500, y: 42 };
-        let text = serde_json::to_string(&p).unwrap();
-        assert_eq!(serde_json::from_str::<Placement>(&text).unwrap(), p);
+    fn file_format() {
+        // File from version 0.1.0: position only.
+        let old: Saved = serde_json::from_str(r#"{"x":-1500,"y":42}"#).unwrap();
+        assert_eq!(old.position, Some(Placement { x: -1500, y: 42 }));
+        assert_eq!(old.current_size(), NORMAL);
+
+        // Flyout with its own compact size, there and back.
+        let mut saved = Saved {
+            compact: true,
+            ..Saved::default()
+        };
+        assert_eq!(saved.current_size(), COMPACT);
+        let size = Size {
+            width: 300.0,
+            height: 250.5,
+        };
+        saved.set_current_size(size);
+        let text = serde_json::to_string(&saved).unwrap();
+        let back: Saved = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, saved);
+        assert_eq!(back.position, None);
+        assert_eq!(back.current_size(), size);
+        // The normal view keeps its own size.
+        assert_eq!(
+            Saved {
+                compact: false,
+                ..back
+            }
+            .current_size(),
+            NORMAL
+        );
+    }
+
+    #[test]
+    fn sizes_stay_within_limits() {
+        let mut saved = Saved::default();
+        saved.set_current_size(Size {
+            width: 1.0,
+            height: 1e9,
+        });
+        assert_eq!(
+            saved.current_size(),
+            Size {
+                width: MIN.width,
+                height: MAX
+            }
+        );
+        // Small screen: shrink, but stay usable.
+        assert_eq!(
+            NORMAL.fit_into(1000.0, 500.0),
+            Size {
+                width: 380.0,
+                height: 500.0
+            }
+        );
+        assert_eq!(NORMAL.fit_into(10.0, 10.0), MIN);
     }
 }

@@ -33,6 +33,20 @@ pub struct ProviderUsage {
     /// Where the values came from, e.g. "OAuth (Claude Code)".
     pub source: Option<String>,
     pub windows: Vec<UsageWindow>,
+    /// Usage beyond the included quota (bought credits, pay-as-you-go).
+    /// Separate from `windows`, so it never counts as the "lowest" quota.
+    pub extra: Option<ExtraUsage>,
+}
+
+/// Extra usage that continues once the included quota is used up.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExtraUsage {
+    /// Can it be used right now (switched on, limit not reached, credit left)?
+    pub active: bool,
+    /// Remaining share of the spending limit or credit, if a total is known.
+    pub remaining_fraction: Option<f64>,
+    /// Text in absolute numbers, e.g. "4.20 of 50.00 USD used".
+    pub detail: String,
 }
 
 impl ProviderUsage {
@@ -50,6 +64,15 @@ impl ProviderUsage {
                 let b = b.remaining_fraction.unwrap_or(1.0);
                 a.total_cmp(&b)
             })
+    }
+
+    /// Is an included quota used up while extra usage keeps the provider usable?
+    pub fn runs_on_extra(&self) -> bool {
+        self.extra.as_ref().is_some_and(|e| e.active)
+            && self
+                .lowest()
+                .and_then(|w| w.remaining_fraction)
+                .is_some_and(|f| f <= 0.0)
     }
 }
 

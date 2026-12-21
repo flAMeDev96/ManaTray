@@ -245,6 +245,7 @@ impl AccountData {
         let plan = product.or_else(|| plan_name(&self.plan.tier));
 
         ProviderUsage {
+            extra: None,
             plan,
             source: Some("Magnific API".to_string()),
             windows: vec![window],

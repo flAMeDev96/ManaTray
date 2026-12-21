@@ -152,6 +152,7 @@ impl SubscriptionResponse {
         let plan = self.tier.as_deref().and_then(plan_name);
 
         ProviderUsage {
+            extra: None,
             plan,
             source: Some("ElevenLabs API".to_string()),
             windows: vec![UsageWindow {

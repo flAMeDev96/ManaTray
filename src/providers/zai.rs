@@ -265,6 +265,7 @@ impl QuotaResponse {
         let plan = data.level.as_deref().and_then(plan_name);
 
         Ok(ProviderUsage {
+            extra: None,
             plan,
             source: Some(region.source().to_string()),
             windows,

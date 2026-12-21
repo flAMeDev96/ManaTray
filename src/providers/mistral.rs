@@ -175,6 +175,7 @@ impl BudgetResponse {
         }
 
         Ok(ProviderUsage {
+            extra: None,
             plan: None,
             source: Some("Mistral API".to_string()),
             windows,

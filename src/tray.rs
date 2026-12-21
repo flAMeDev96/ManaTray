@@ -1,15 +1,27 @@
 //! Tray icon rendering and tooltip text formatting.
 //!
-//! The icon is a small pie chart for the *top card* in the panel
-//! (using the user's card order): the colored slice shows its lowest
-//! remaining quota, and the color indicates urgency.
+//! The icon is a ring of ten segments for the *top card* in the panel (using
+//! the user's card order): each segment stands for 10 % of its lowest remaining
+//! quota, the color indicates urgency. A symbol in the center marks the special
+//! cases: plus = running on extra usage, dash = unknown, cross = error.
 
 use chrono::{DateTime, Utc};
 use tauri::image::Image;
 
 use crate::model::{ProviderSnapshot, Snapshot, format_percent, format_reset};
 
-const SIZE: u32 = 32;
+/// What the icon shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrayState {
+    /// Remaining share of the lowest quota (0.0 to 1.0).
+    Quota(f64),
+    /// Included quota used up, extra usage (bought credits) is active.
+    Extra,
+    /// Not fetched yet, or the provider reports no percentage.
+    Unknown,
+    /// Fetching keeps failing and there is no recent value.
+    Error,
+}
 
 /// Whether the values are stale: recent fetches failed and the last success
 /// is older than two refresh intervals.
@@ -18,11 +30,10 @@ fn is_stale(p: &ProviderSnapshot, refresh_minutes: u64, now: DateTime<Utc>) -> b
     p.error.is_some() && p.updated_at.is_none_or(|at| now - at > max_age)
 }
 
-/// Remaining quota of the top card as shown in the main panel: sorted by the
-/// panel's card order (`order`, card IDs), with unknown cards trailing in default
-/// order; unconfigured providers are ignored. Stale values (expired login)
-/// return `None` = gray icon.
-pub fn top_fraction(snapshot: &Snapshot, order: &[String]) -> Option<f64> {
+/// State of the top card as shown in the main panel: sorted by the panel's card
+/// order (`order`, card IDs), with unknown cards trailing in default order;
+/// unconfigured providers are ignored. Stale values count as an error.
+pub fn top_state(snapshot: &Snapshot, order: &[String]) -> TrayState {
     let now = Utc::now();
     let rank = |index: usize, p: &ProviderSnapshot| {
         order
@@ -37,51 +48,190 @@ pub fn top_fraction(snapshot: &Snapshot, order: &[String]) -> Option<f64> {
         .filter(|(_, p)| p.configured != Some(false))
         // `min_by_key` picks the element with the smallest rank = the top card.
         .min_by_key(|(index, p)| rank(*index, p))
-        .map(|(_, p)| p)?;
+        .map(|(_, p)| p);
+    // `let ... else`: unpack the value or leave the function early.
+    let Some(top) = top else {
+        return TrayState::Unknown;
+    };
     if is_stale(top, snapshot.refresh_minutes, now) {
+        return TrayState::Error;
+    }
+    let Some(usage) = &top.usage else {
+        return TrayState::Unknown;
+    };
+    if usage.runs_on_extra() {
+        return TrayState::Extra;
+    }
+    match usage.lowest().and_then(|w| w.remaining_fraction) {
+        Some(fraction) => TrayState::Quota(fraction),
+        None => TrayState::Unknown,
+    }
+}
+
+type Rgb = [f64; 3];
+
+const fn rgb(hex: u32) -> Rgb {
+    [
+        ((hex >> 16) & 0xff) as f64,
+        ((hex >> 8) & 0xff) as f64,
+        (hex & 0xff) as f64,
+    ]
+}
+
+/// Icon colors, chosen to stand out on a dark or a light taskbar.
+struct Palette {
+    green: Rgb,
+    amber: Rgb,
+    red: Rgb,
+    /// Used-up segments.
+    track: Rgb,
+    unknown: Rgb,
+    /// Reserved for extra usage, so the color has exactly one meaning.
+    extra: Rgb,
+}
+
+const ON_DARK: Palette = Palette {
+    green: rgb(0x4ADE80),
+    amber: rgb(0xFBBF24),
+    red: rgb(0xF87171),
+    track: rgb(0x475569),
+    unknown: rgb(0x94A3B8),
+    extra: rgb(0x22D3EE),
+};
+
+const ON_LIGHT: Palette = Palette {
+    green: rgb(0x16A34A),
+    amber: rgb(0xCA8A04),
+    red: rgb(0xDC2626),
+    track: rgb(0xCBD5E1),
+    unknown: rgb(0x64748B),
+    extra: rgb(0x0891B2),
+};
+
+/// Blend two colors: 0.0 = only `a`, 1.0 = only `b`.
+fn mix(a: Rgb, b: Rgb, amount: f64) -> Rgb {
+    // `from_fn` builds the array by calling the closure with each index.
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * amount)
+}
+
+/// Color by remaining quota: green >= 20 %, amber >= 10 %, red below.
+/// Same thresholds as the bars in the panel (ui/main.js, `level`).
+fn color_for(fraction: f64, p: &Palette) -> Rgb {
+    match fraction {
+        f if f >= 0.2 => p.green,
+        f if f >= 0.1 => p.amber,
+        _ => p.red,
+    }
+}
+
+// Geometry in a 16 x 16 coordinate system, measured from the center.
+const OUTER: f64 = 7.5;
+const INNER: f64 = 4.3;
+const SEGMENTS: f64 = 10.0;
+/// Share of each segment left empty as a gap.
+const GAP: f64 = 0.21;
+
+/// Plus sign around the center (two crossed bars).
+fn in_plus(x: f64, y: f64, extent: f64, half_width: f64) -> bool {
+    let (x, y) = (x.abs(), y.abs());
+    (x <= half_width && y <= extent) || (y <= half_width && x <= extent)
+}
+
+/// Color of one point, or `None` if it is transparent.
+fn sample(state: TrayState, p: &Palette, x: f64, y: f64) -> Option<Rgb> {
+    let distance = x.hypot(y);
+    if distance > OUTER {
         return None;
     }
-    top.usage.as_ref()?.lowest()?.remaining_fraction
-}
-
-/// Color by remaining quota: green >= 20 %, yellow >= 10 %, red below, gray = unknown.
-/// Same thresholds as the bars in the panel (ui/main.js, `level`).
-fn color_for(fraction: Option<f64>) -> [u8; 3] {
-    match fraction {
-        Some(f) if f >= 0.2 => [76, 201, 120],
-        Some(f) if f >= 0.1 => [240, 190, 60],
-        Some(_) => [232, 84, 84],
-        None => [150, 155, 165],
+    if distance < INNER {
+        // Symbol in the center for everything that is not a plain percentage.
+        return match state {
+            TrayState::Extra if in_plus(x, y, 2.55, 0.68) => Some(p.extra),
+            TrayState::Unknown if y.abs() <= 0.65 && x.abs() <= 2.25 => Some(p.unknown),
+            TrayState::Error => {
+                // A cross is a plus rotated by 45 degrees.
+                let r = std::f64::consts::FRAC_1_SQRT_2;
+                in_plus((x + y) * r, (y - x) * r, 2.75, 0.73).then_some(p.red)
+            }
+            _ => None,
+        };
     }
-}
-
-/// Renders the icon pixel by pixel into an RGBA buffer.
-pub fn icon(fraction: Option<f64>) -> Image<'static> {
-    let [r, g, b] = color_for(fraction);
-    let dim = [r / 4 + 20, g / 4 + 20, b / 4 + 20];
-    let fill = fraction.unwrap_or(1.0);
-
-    let center = SIZE as f64 / 2.0;
-    let radius = center - 1.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f64 + 0.5 - center;
-            let dy = y as f64 + 0.5 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            // Anti-aliased edge: pixels on the circle boundary get partial opacity.
-            let alpha = (radius - dist + 0.5).clamp(0.0, 1.0);
-
-            // Angle clockwise from 12 o'clock, normalized to 0..1.
-            let angle = dx.atan2(-dy).rem_euclid(std::f64::consts::TAU);
-            let share = angle / std::f64::consts::TAU;
-            let [pr, pg, pb] = if share <= fill { [r, g, b] } else { dim };
-
-            rgba.extend_from_slice(&[pr, pg, pb, (alpha * 255.0) as u8]);
+    // Angle clockwise from 12 o'clock as 0..1, then the position within the segment.
+    let share = x.atan2(-y).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+    let position = share * SEGMENTS;
+    let (index, local) = (position.floor(), position.fract());
+    if !(GAP / 2.0..=1.0 - GAP / 2.0).contains(&local) {
+        return None;
+    }
+    match state {
+        TrayState::Extra => Some(p.extra),
+        TrayState::Unknown => Some(p.unknown),
+        TrayState::Error => Some(mix(p.track, p.red, 0.49)),
+        TrayState::Quota(fraction) => {
+            // The last segment is filled partially.
+            let within = (local - GAP / 2.0) / (1.0 - GAP);
+            let filled = (fraction * SEGMENTS - index).clamp(0.0, 1.0);
+            // Below 10 % the empty segments get a red tint, so the warning
+            // stays visible even when hardly any quota is left.
+            let track = if fraction < 0.1 {
+                mix(p.track, p.red, 0.35)
+            } else {
+                p.track
+            };
+            Some(if within < filled {
+                color_for(fraction, p)
+            } else {
+                track
+            })
         }
     }
-    Image::new_owned(rgba, SIZE, SIZE)
+}
+
+/// Icon edge length in pixels for a display scale (1.0 = 100 %): 16, 20, 24, 32 ...
+/// Drawing in exactly this size keeps Windows from scaling (= blurring) the icon.
+pub fn icon_size(scale: f64) -> u32 {
+    if !scale.is_finite() {
+        return 16;
+    }
+    (16.0 * scale).round().clamp(16.0, 64.0) as u32
+}
+
+/// Renders the icon into an RGBA buffer. Each pixel averages 8 x 8 sample
+/// points ("supersampling"), which gives smooth edges at any size.
+pub fn icon(state: TrayState, size: u32, light_taskbar: bool) -> Image<'static> {
+    Image::new_owned(render(state, size, light_taskbar), size, size)
+}
+
+fn render(state: TrayState, size: u32, light_taskbar: bool) -> Vec<u8> {
+    const SAMPLES: u32 = 8;
+    let palette = if light_taskbar { &ON_LIGHT } else { &ON_DARK };
+    // Sample point -> coordinate in the 16 x 16 system, origin in the center.
+    let coordinate =
+        |i: u32| (f64::from(i) + 0.5) / f64::from(SAMPLES) * 16.0 / f64::from(size) - 8.0;
+
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for py in 0..size {
+        for px in 0..size {
+            let mut sum = [0.0; 3];
+            let mut hits = 0u32;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let (x, y) = (coordinate(px * SAMPLES + sx), coordinate(py * SAMPLES + sy));
+                    if let Some(color) = sample(state, palette, x, y) {
+                        hits += 1;
+                        for (total, channel) in sum.iter_mut().zip(color) {
+                            *total += channel;
+                        }
+                    }
+                }
+            }
+            // Color = average of the covered points, opacity = how many are covered.
+            let average = |total: f64| (total / f64::from(hits.max(1))).round() as u8;
+            let alpha = (255.0 * f64::from(hits) / f64::from(SAMPLES * SAMPLES)).round() as u8;
+            rgba.extend_from_slice(&[average(sum[0]), average(sum[1]), average(sum[2]), alpha]);
+        }
+    }
+    rgba
 }
 
 /// Tooltip with the most critical value per provider,
@@ -150,6 +300,7 @@ mod tests {
             login_running: false,
             display_name: "X".into(),
             usage: Some(ProviderUsage {
+                extra: None,
                 plan: None,
                 source: None,
                 windows: vec![UsageWindow {
@@ -184,13 +335,13 @@ mod tests {
     #[test]
     fn stale_values_do_not_color_the_icon() {
         // Top card with an error and 60-minute-old values:
-        // gray icon (unknown) instead of the stale value.
+        // error icon instead of the stale value.
         let snap = snapshot(vec![provider(0.05, true, 60), provider(0.8, false, 1)]);
-        assert_eq!(top_fraction(&snap, &[]), None);
+        assert_eq!(top_state(&snap, &[]), TrayState::Error);
 
         // Recent error (succeeded 3 minutes ago): value still counts.
         let snap = snapshot(vec![provider(0.05, true, 3), provider(0.8, false, 1)]);
-        assert_eq!(top_fraction(&snap, &[]), Some(0.05));
+        assert_eq!(top_state(&snap, &[]), TrayState::Quota(0.05));
     }
 
     #[test]
@@ -204,11 +355,67 @@ mod tests {
         hidden.configured = Some(false);
         let snap = snapshot(vec![a, b, hidden]);
         // Without saved order: first card (a).
-        assert_eq!(top_fraction(&snap, &[]), Some(0.9));
+        assert_eq!(top_state(&snap, &[]), TrayState::Quota(0.9));
         // b dragged to the top.
-        assert_eq!(top_fraction(&snap, &["b".into(), "a".into()]), Some(0.3));
+        assert_eq!(
+            top_state(&snap, &["b".into(), "a".into()]),
+            TrayState::Quota(0.3)
+        );
         // Unconfigured card at the top of the list does not count.
-        assert_eq!(top_fraction(&snap, &["c".into(), "b".into()]), Some(0.3));
+        assert_eq!(
+            top_state(&snap, &["c".into(), "b".into()]),
+            TrayState::Quota(0.3)
+        );
+    }
+
+    #[test]
+    fn extra_usage_only_counts_when_the_quota_is_empty() {
+        let with_extra = |fraction: f64, active: bool| {
+            let mut p = provider(fraction, false, 1);
+            p.usage.as_mut().unwrap().extra = Some(crate::model::ExtraUsage {
+                active,
+                remaining_fraction: None,
+                detail: String::new(),
+            });
+            top_state(&snapshot(vec![p]), &[])
+        };
+        assert_eq!(with_extra(0.0, true), TrayState::Extra);
+        assert_eq!(with_extra(0.0, false), TrayState::Quota(0.0));
+        assert_eq!(with_extra(0.4, true), TrayState::Quota(0.4));
+        assert_eq!(top_state(&snapshot(Vec::new()), &[]), TrayState::Unknown);
+    }
+
+    #[test]
+    fn icon_sizes_and_pixels() {
+        assert_eq!(icon_size(1.0), 16);
+        assert_eq!(icon_size(1.25), 20);
+        assert_eq!(icon_size(1.5), 24);
+        assert_eq!(icon_size(2.0), 32);
+        assert_eq!(icon_size(f64::NAN), 16);
+
+        for size in [16, 20, 24, 32] {
+            let pixels = render(TrayState::Quota(0.5), size, false);
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
+            let at = |x: u32, y: u32| {
+                let i = ((y * size + x) * 4) as usize;
+                &pixels[i..i + 4]
+            };
+            // Corner and center are transparent.
+            assert_eq!(at(0, 0)[3], 0);
+            assert_eq!(at(size / 2, size / 2)[3], 0);
+            // 50 %: right half green, left half in the track color.
+            // (3 and 9 o'clock lie in the middle of a segment, not in a gap.)
+            let right = at(size - 1 - size / 8, size / 2);
+            let left = at(size / 8, size / 2);
+            assert!(
+                right[1] > right[0] && right[1] > right[2],
+                "{size}: {right:?}"
+            );
+            assert!(left[2] > left[1], "{size}: {left:?}");
+        }
+        // The plus of the extra state fills the center.
+        let extra = render(TrayState::Extra, 32, false);
+        assert_eq!(extra[(16 * 32 + 16) * 4 + 3], 255);
     }
 
     #[test]

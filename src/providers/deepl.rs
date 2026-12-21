@@ -181,6 +181,7 @@ impl UsageResponse {
         }
 
         ProviderUsage {
+            extra: None,
             plan: Some(if free { "Free" } else { "Pro" }.to_string()),
             source: Some("DeepL API".to_string()),
             windows,

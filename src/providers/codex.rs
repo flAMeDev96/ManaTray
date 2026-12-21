@@ -670,6 +670,7 @@ impl UsageResponse {
         windows.sort_by_key(|(seconds, _)| if *seconds > 0 { *seconds } else { i64::MAX });
 
         Ok(ProviderUsage {
+            extra: None,
             plan: self.plan_type.as_deref().and_then(plan_name),
             source: Some(trs!("Codex-Anmeldung", "Codex login").to_string()),
             windows: windows.into_iter().map(|(_, w)| w).collect(),

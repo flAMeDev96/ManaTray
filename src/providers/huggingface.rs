@@ -208,6 +208,7 @@ impl QuotaResponse {
             _ => None,
         };
         ProviderUsage {
+            extra: None,
             plan: plan.map(str::to_string),
             source: Some(trs!("Hub-API", "Hub API").to_string()),
             windows,

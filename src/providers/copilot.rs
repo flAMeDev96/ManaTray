@@ -338,6 +338,7 @@ impl UsageResponse {
         };
 
         ProviderUsage {
+            extra: None,
             plan: plan.map(|p| p.display_name().to_string()),
             source: Some("GitHub Billing API".to_string()),
             windows: vec![UsageWindow {

@@ -211,6 +211,7 @@ impl UsageResponse {
         };
 
         Ok(ProviderUsage {
+            extra: None,
             plan: None,
             source: Some("MiniMax API".to_string()),
             windows,

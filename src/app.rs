@@ -1,19 +1,19 @@
 //! The Tauri app: tray icon, panel window, and background refresh.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
+    WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::config;
 use crate::model::Snapshot;
-use crate::placement::{Area, Placement};
+use crate::placement::{Area, Placement, Saved, Size};
 use crate::providers;
 use crate::secrets::Secret;
 use crate::state::AppState;
@@ -21,8 +21,6 @@ use crate::tray;
 
 const TRAY_ID: &str = "main";
 const PANEL: &str = "panel";
-/// Normal height of the panel in logical pixels (as in tauri.conf.json).
-const PANEL_HEIGHT: f64 = 600.0;
 
 /// State for showing/hiding via tray click.
 ///
@@ -38,18 +36,22 @@ struct PanelState {
     test_pinned: bool,
     /// Widget position (freely moved, see placement.rs); `None` = flyout at tray.
     placement: Mutex<Option<Placement>>,
+    /// What belongs into `panel.json`. Usually `stored.position` equals
+    /// `placement`; they differ while the widget's monitor is unplugged (shown
+    /// as a flyout for now, but the file keeps the position).
+    stored: Mutex<Saved>,
     /// While dragging the title bar (started from the panel, see `start_drag`),
     /// moves count as user intent. Other moves (Windows on DPI or monitor
     /// changes) do not change anything.
     drag_until: Mutex<Option<Instant>>,
-    /// Increments on every mode change (pin, unpin, monitor missing). A delayed
-    /// save only writes if the counter has not changed since then.
-    generation: AtomicU64,
+    /// Until when size changes are our own doing (`set_size`), not the user's.
+    own_resize_until: Mutex<Option<Instant>>,
+    /// Last size change by the user (dragging an edge).
+    resized_at: Mutex<Option<Instant>>,
     /// Serialize saves so they never overlap (one file, one writer).
     save_lock: Mutex<()>,
-    /// Generation of the queued delayed position save, if any. Tied to the
-    /// generation so a mode change cancels it and a new drag can queue its own.
-    save_pending: Mutex<Option<u64>>,
+    /// Is a delayed save queued?
+    save_pending: Mutex<bool>,
     /// When the panel last lost focus (for tray clicks in widget mode).
     blurred_at: Mutex<Option<Instant>>,
 }
@@ -64,47 +66,56 @@ impl PanelState {
         self.placement.lock().unwrap().is_some()
     }
 
-    /// Change mode (pin/unpin/monitor missing): bump counter so a pending
-    /// delayed save cannot overwrite with the old state.
-    /// Also ends a running drag and cancels a queued save. Runs under the save
-    /// lock, so a delayed save never sees half of a mode change.
+    /// Change mode (pin/unpin/monitor missing). Also ends a running drag, so
+    /// late move events cannot turn the panel back into a widget.
     fn set_mode(&self, placement: Option<Placement>) {
-        let _guard = self.save_lock.lock().unwrap();
-        *self.placement.lock().unwrap() = placement;
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        *self.save_pending.lock().unwrap() = None;
         *self.drag_until.lock().unwrap() = None;
+        *self.placement.lock().unwrap() = placement;
     }
 
-    /// Save immediately (under the save lock).
-    fn persist(&self, placement: Option<Placement>) {
-        let _guard = self.save_lock.lock().unwrap();
-        let _ = crate::placement::save(placement);
+    /// Changes what is stored, via a closure: `panel.update(|s| s.compact = true)`.
+    /// `impl FnOnce(...)` accepts any closure that is called exactly once.
+    fn update(&self, change: impl FnOnce(&mut Saved)) {
+        change(&mut self.stored.lock().unwrap());
     }
 
-    /// Writes the queued delayed save, if any. `only`: the timer passes its own
-    /// generation and writes only if that is still the queued save; on exit
-    /// (`None`) any queued save is written. Taking the queue entry, checking
-    /// the mode and writing all happen under the save lock: exit waits for a
-    /// running timer write, and a mode change in between cannot be overwritten.
+    /// Writes `stored` to disk now. Always the current state is written, so it
+    /// does not matter which of several queued saves gets there first.
     /// Lock order everywhere: `save_lock`, then the other mutexes.
-    fn flush_pending(&self, only: Option<u64>) {
+    fn persist(&self) {
         let _guard = self.save_lock.lock().unwrap();
-        let generation = {
-            let mut pending = self.save_pending.lock().unwrap();
-            match *pending {
-                Some(queued) if only.is_none_or(|g| g == queued) => {
-                    *pending = None;
-                    queued
-                }
-                _ => return,
-            }
-        };
-        if self.generation.load(Ordering::SeqCst) != generation {
-            return;
+        *self.save_pending.lock().unwrap() = false;
+        let stored = *self.stored.lock().unwrap();
+        let _ = crate::placement::save(&stored);
+    }
+
+    /// Writes the queued delayed save, if there still is one.
+    fn flush_pending(&self) {
+        let pending = *self.save_pending.lock().unwrap();
+        if pending {
+            self.persist();
         }
-        let current = *self.placement.lock().unwrap();
-        let _ = crate::placement::save(current);
+    }
+
+    /// The next moments' size changes come from us (see `user_resized`).
+    fn expect_own_resize(&self) {
+        *self.own_resize_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(400));
+        *self.resized_at.lock().unwrap() = None;
+    }
+}
+
+/// Saves the panel state shortly after the last change, not on every pixel
+/// while the user drags.
+fn save_soon(app: &AppHandle) {
+    let panel = app.state::<PanelState>();
+    // `replace` sets the new value and returns the previous one.
+    let already = std::mem::replace(&mut *panel.save_pending.lock().unwrap(), true);
+    if !already {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            app.state::<PanelState>().flush_pending();
+        });
     }
 }
 
@@ -158,10 +169,47 @@ fn set_pinned(pinned: bool, window: WebviewWindow, app: AppHandle) {
         None
     };
     panel.set_mode(placement);
-    panel.persist(placement);
+    panel.update(|stored| stored.position = placement);
+    panel.persist();
     // Widget = normal window; flyout = always on top (like Windows flyouts).
     let _ = window.set_always_on_top(placement.is_none());
     let _ = app.emit("panel-pinned", placement.is_some());
+}
+
+/// Is the compact view (one line per quota) active?
+#[tauri::command]
+fn get_compact(panel: State<'_, PanelState>) -> bool {
+    panel.stored.lock().unwrap().compact
+}
+
+/// Switch between the normal and the compact view. Each view has its own size.
+#[tauri::command]
+fn set_compact(compact: bool, window: WebviewWindow, app: AppHandle) {
+    let panel = app.state::<PanelState>();
+    panel.update(|stored| stored.compact = compact);
+    panel.persist();
+    resize_for_view(&app, &window);
+}
+
+/// "Start with Windows" for the settings view.
+#[derive(Clone, serde::Serialize)]
+struct Autostart {
+    enabled: bool,
+    /// Not available in debug builds (would start target\debug).
+    available: bool,
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> Autostart {
+    Autostart {
+        enabled: autostart_enabled(&app),
+        available: !cfg!(debug_assertions),
+    }
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool, app: AppHandle) -> Result<(), String> {
+    apply_autostart(&app, enabled)
 }
 
 /// The panel reports: mouse button pressed on the title bar. From now on,
@@ -381,6 +429,7 @@ fn clear_secret(provider: String, state: State<'_, Arc<AppState>>) -> Result<(),
 pub fn run(show_on_start: bool) {
     let (config, config_error) = config::load();
     let state = Arc::new(AppState::new(config, config_error));
+    let saved = crate::placement::load();
 
     tauri::Builder::default()
         // Must be the first plugin: if the app is launched a second time,
@@ -398,7 +447,8 @@ pub fn run(show_on_start: bool) {
         .manage(state.clone())
         .manage(PanelState {
             test_pinned: show_on_start,
-            placement: Mutex::new(crate::placement::load()),
+            placement: Mutex::new(saved.position),
+            stored: Mutex::new(saved),
             ..Default::default()
         })
         .invoke_handler(tauri::generate_handler![
@@ -414,6 +464,10 @@ pub fn run(show_on_start: bool) {
             open_key_page,
             get_pinned,
             set_pinned,
+            get_compact,
+            set_compact,
+            get_autostart,
+            set_autostart,
             start_drag
         ])
         .setup(move |app| {
@@ -444,7 +498,7 @@ pub fn run(show_on_start: bool) {
         .run(|app, event| {
             // On exit, immediately persist any pending position save.
             if let tauri::RunEvent::Exit = event {
-                app.state::<PanelState>().flush_pending(None);
+                app.state::<PanelState>().flush_pending();
             }
         });
 }
@@ -503,7 +557,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", refresh_text, true, None::<&str>)?;
     let config = MenuItem::with_id(app, "config", config_text, true, None::<&str>)?;
     let release = !cfg!(debug_assertions);
-    let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart_on = autostart_enabled(app);
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -528,7 +582,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     });
 
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(tray::icon(None))
+        .icon(tray::icon(
+            tray::TrayState::Unknown,
+            tray::icon_size(tray_scale(app)),
+            crate::look::taskbar_color().1,
+        ))
         .tooltip(trs!("ManaTray – lädt …", "ManaTray – loading …"))
         .menu(&menu)
         // Left-click opens the panel, right-click opens the menu.
@@ -538,7 +596,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_panel(app, None, true),
             "refresh" => request_refresh(&app.state::<Arc<AppState>>()),
             "config" => open_config(),
-            "autostart" => set_autostart(app, &autostart),
+            // Windows has already toggled the checkmark on click.
+            "autostart" => {
+                let wanted = autostart.is_checked().unwrap_or(false);
+                if let Err(message) = apply_autostart(app, wanted) {
+                    // Nowhere to show an error in a menu: open the settings.
+                    show_panel(app, None, true);
+                    let _ = app.emit("autostart-error", message);
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -568,6 +634,11 @@ fn setup_panel(app: &AppHandle) {
     // `move` transfers `handle` into the closure so it can still use it later.
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(position) => user_moved(&handle, *position),
+        WindowEvent::Resized(size) => user_resized(&handle, *size),
+        // Display scale or light/dark mode changed: redraw the tray icon to match.
+        WindowEvent::ScaleFactorChanged { .. } | WindowEvent::ThemeChanged(_) => {
+            update_tray(&handle, &handle.state::<Arc<AppState>>().snapshot());
+        }
         WindowEvent::Focused(false) => {
             let panel = handle.state::<PanelState>();
             *panel.blurred_at.lock().unwrap() = Some(Instant::now());
@@ -605,32 +676,62 @@ fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
         x: position.x,
         y: position.y,
     };
-    // `replace` sets the new value and returns the previous one.
     let was_widget = panel.placement.lock().unwrap().replace(placement).is_some();
+    panel.update(|stored| stored.position = Some(placement));
     if !was_widget {
-        panel.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(window) = app.get_webview_window(PANEL) {
             let _ = window.set_always_on_top(false);
         }
         let _ = app.emit("panel-pinned", true);
     }
-    // Only the first move of this generation starts the timer.
-    let generation = panel.generation.load(Ordering::SeqCst);
-    let start_timer = {
-        let mut pending = panel.save_pending.lock().unwrap();
-        let already = *pending == Some(generation);
-        *pending = Some(generation);
-        !already
-    };
-    if start_timer {
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(600));
-            // Does nothing if already saved on exit, cancelled by a mode
-            // change, or replaced by a newer drag.
-            app.state::<PanelState>().flush_pending(Some(generation));
-        });
+    save_soon(app);
+}
+
+/// The size changed. Only a size the *user* chose is remembered: they are
+/// dragging an edge (mouse button held), and the change is not our own
+/// `set_size`. Windows also reports sizes on monitor and scale changes.
+fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
+    let panel = app.state::<PanelState>();
+    let now = Instant::now();
+    if panel
+        .own_resize_until
+        .lock()
+        .unwrap()
+        .is_some_and(|t| now < t)
+    {
+        return;
     }
+    {
+        let mut last = panel.resized_at.lock().unwrap();
+        // The final event can arrive just after the button was released.
+        let continues = last.is_some_and(|t| now - t < Duration::from_millis(300));
+        if !continues && !mouse_button_down() {
+            return;
+        }
+        *last = Some(now);
+    }
+    let Some(window) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    let logical = size.to_logical::<f64>(scale);
+    panel.update(|stored| {
+        stored.set_current_size(Size {
+            width: logical.width,
+            height: logical.height,
+        });
+    });
+    // Dragging the left or top edge also moves the corner of a widget.
+    if panel.is_widget()
+        && let Ok(p) = window.outer_position()
+    {
+        let placement = Placement { x: p.x, y: p.y };
+        *panel.placement.lock().unwrap() = Some(placement);
+        panel.update(|stored| stored.position = Some(placement));
+    }
+    save_soon(app);
 }
 
 /// Is a mouse button held down right now (the user is still dragging)?
@@ -726,28 +827,21 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
     let panel = app.state::<PanelState>();
     // Our own `set_position` below must not count as a user drag.
     *panel.drag_until.lock().unwrap() = None;
-    let logical_width = window
-        .outer_size()
-        .ok()
-        .zip(window.scale_factor().ok())
-        .map(|(size, scale)| size.to_logical::<f64>(scale).width)
-        .unwrap_or(380.0);
+    let wanted = panel.stored.lock().unwrap().current_size();
 
     // Widget: show at the remembered position – provided the title bar lies on a
     // connected monitor.
     let widget = *panel.placement.lock().unwrap();
     if let Some(p) = widget {
-        if let Some(m) = crate::placement::fits(p, logical_width, &monitor_areas(app)) {
-            // Same height clamp as for flyout (small screens), and do not extend
-            // below the work area.
-            let available = m.height as f64 / m.scale - 24.0;
-            let height = PANEL_HEIGHT.min(available).max(200.0);
-            let h = (height * m.scale).round() as i32;
+        if let Some(m) = crate::placement::fits(p, wanted.width, &monitor_areas(app)) {
+            // Small screens: shrink, and do not extend below the work area.
+            let size = wanted.fit_into(
+                m.width as f64 / m.scale - 24.0,
+                m.height as f64 / m.scale - 24.0,
+            );
+            let h = (size.height * m.scale).round() as i32;
             let y = p.y.min(m.y + m.height - h).max(m.y);
-            // Move first, then resize: the logical size is then converted with
-            // the target monitor's scale factor, not the previous monitor's.
-            let _ = window.set_position(PhysicalPosition::new(p.x, y));
-            let _ = window.set_size(LogicalSize::new(logical_width, height));
+            place(app, &window, PhysicalPosition::new(p.x, y), size);
             let _ = window.set_always_on_top(false);
             apply_window_look(app, &window);
             let _ = window.show();
@@ -756,8 +850,8 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
             }
             return;
         }
-        // Monitor missing (e.g. undocked laptop): fall back to flyout for now. Keep
-        // the file so it works again on the next launch when the monitor is back.
+        // Monitor missing (e.g. undocked laptop): fall back to flyout for now. The
+        // file keeps the position, so it works again when the monitor is back.
         panel.set_mode(None);
         let _ = app.emit("panel-pinned", false);
         if !activate {
@@ -771,27 +865,18 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
     }
     .or_else(|| app.primary_monitor().ok().flatten());
 
-    if let (Some(monitor), Ok(size), Ok(window_scale)) =
-        (monitor, window.outer_size(), window.scale_factor())
-    {
-        // The window size is for the monitor the window is currently on.
-        // On a monitor with a different scale factor it changes, so we
-        // convert via the logical size to the target monitor.
+    if let Some(monitor) = monitor {
         let scale = monitor.scale_factor();
-        let logical = size.to_logical::<f64>(window_scale);
         let area = monitor.work_area();
 
         // On small screens with high scaling (e.g. 1080p at 200%) the panel
-        // does not fully fit: make it shorter so the content scrolls.
-        // Otherwise use the normal height (including when returning from a small monitor).
-        let available = area.size.height as f64 / scale - 24.0;
-        let height = PANEL_HEIGHT.min(available).max(200.0);
-        if (logical.height - height).abs() > 1.0 {
-            let _ = window.set_size(LogicalSize::new(logical.width, height));
-        }
-
-        let w = (logical.width * scale).round() as i32;
-        let h = (height * scale).round() as i32;
+        // does not fully fit: make it smaller so the content scrolls.
+        let size = wanted.fit_into(
+            area.size.width as f64 / scale - 24.0,
+            area.size.height as f64 / scale - 24.0,
+        );
+        let w = (size.width * scale).round() as i32;
+        let h = (size.height * scale).round() as i32;
         let margin = (12.0 * scale).round() as i32;
 
         let left = area.position.x;
@@ -809,12 +894,66 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
         // that can happen, so ensure max is at least min.
         let x = x.clamp(left + margin, (right - w - margin).max(left + margin));
         let y = y.clamp(top + margin, (bottom - h - margin).max(top + margin));
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        place(app, &window, PhysicalPosition::new(x, y), size);
     }
     apply_window_look(app, &window);
     let _ = window.show();
     if activate {
         let _ = window.set_focus();
+    }
+}
+
+/// Moves and resizes the panel. Order matters with different display scales:
+/// move first, so the logical size is converted with the *target* monitor's
+/// scale, then move again in case Windows shifted the window while rescaling it.
+fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32>, size: Size) {
+    app.state::<PanelState>().expect_own_resize();
+    let _ = window.set_position(position);
+    let _ = window.set_size(LogicalSize::new(size.width, size.height));
+    let _ = window.set_position(position);
+}
+
+/// After switching the view: apply that view's size without the panel jumping
+/// away. A widget keeps its top left corner; a flyout keeps its center and the
+/// edge next to the taskbar.
+fn resize_for_view(app: &AppHandle, window: &WebviewWindow) {
+    let panel = app.state::<PanelState>();
+    let (Ok(position), Ok(old), Ok(Some(monitor))) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.current_monitor(),
+    ) else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let size = panel.stored.lock().unwrap().current_size().fit_into(
+        area.size.width as f64 / scale - 24.0,
+        area.size.height as f64 / scale - 24.0,
+    );
+    let w = (size.width * scale).round() as i32;
+    let h = (size.height * scale).round() as i32;
+    let (left, top) = (area.position.x, area.position.y);
+    let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
+    let old_h = old.height as i32;
+
+    let (x, y) = if panel.is_widget() {
+        (position.x, position.y)
+    } else {
+        let lower_half = position.y + old_h / 2 > (top + bottom) / 2;
+        (
+            position.x + (old.width as i32 - w) / 2,
+            position.y + if lower_half { old_h - h } else { 0 },
+        )
+    };
+    let x = x.clamp(left, (right - w).max(left));
+    let y = y.clamp(top, (bottom - h).max(top));
+    place(app, window, PhysicalPosition::new(x, y), size);
+    if panel.is_widget() {
+        let placement = Placement { x, y };
+        *panel.placement.lock().unwrap() = Some(placement);
+        panel.update(|stored| stored.position = Some(placement));
+        save_soon(app);
     }
 }
 
@@ -846,17 +985,36 @@ fn apply_window_look(app: &AppHandle, window: &WebviewWindow) {
     publish(app, &state.snapshot());
 }
 
-/// Windows already toggled the checkmark on click; we apply the new state.
-/// If that fails, we reset the checkmark to the actual state.
-fn set_autostart(app: &AppHandle, item: &CheckMenuItem<tauri::Wry>) {
-    let manager = app.autolaunch();
-    let wanted = item.is_checked().unwrap_or(false);
-    let _ = if wanted {
-        manager.enable()
+/// Is "Start with Windows" on? Also `false` if the user turned ManaTray off
+/// under Windows Settings → Apps → Startup.
+fn autostart_enabled(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+/// Turns "Start with Windows" on or off and updates tray menu and panel to the
+/// state that is *actually* in effect afterward.
+fn apply_autostart(app: &AppHandle, wanted: bool) -> Result<(), String> {
+    let mut enabled = autostart_enabled(app);
+    if !cfg!(debug_assertions) && enabled != wanted {
+        let manager = app.autolaunch();
+        // The result is checked by reading back, so the error itself adds nothing.
+        let _ = if wanted {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
+        enabled = autostart_enabled(app);
+    }
+    let _ = app.state::<TrayMenu>().autostart.set_checked(enabled);
+    let _ = app.emit("autostart-changed", enabled);
+    if enabled == wanted {
+        Ok(())
     } else {
-        manager.disable()
-    };
-    let _ = item.set_checked(manager.is_enabled().unwrap_or(false));
+        Err(tr!(
+            "Autostart ließ sich nicht ändern – bitte in den Windows-Einstellungen unter Apps → Autostart prüfen",
+            "Could not change autostart – please check Windows Settings under Apps → Startup"
+        ))
+    }
 }
 
 fn open_config() {
@@ -902,11 +1060,31 @@ fn publish(app: &AppHandle, snapshot: &Snapshot) {
     update_tray(app, snapshot);
 }
 
-/// Update tray icon (pie chart of the top card) and tooltip.
+/// Update tray icon (state of the top card) and tooltip.
 fn update_tray(app: &AppHandle, snapshot: &Snapshot) {
     let order = app.state::<Arc<AppState>>().order();
     if let Some(icon) = app.tray_by_id(TRAY_ID) {
-        let _ = icon.set_icon(Some(tray::icon(tray::top_fraction(snapshot, &order))));
+        let _ = icon.set_icon(Some(tray::icon(
+            tray::top_state(snapshot, &order),
+            tray::icon_size(tray_scale(app)),
+            snapshot.look.taskbar_light,
+        )));
         let _ = icon.set_tooltip(Some(tray::tooltip(snapshot)));
     }
+}
+
+/// Display scale (1.0 = 100 %) of the monitor the tray icon is on, otherwise of
+/// the primary monitor. The panel may be on a completely different one.
+fn tray_scale(app: &AppHandle) -> f64 {
+    let icon_monitor = app
+        .tray_by_id(TRAY_ID)
+        .and_then(|icon| icon.rect().ok().flatten())
+        .and_then(|rect| {
+            // Windows reports physical pixels, so the scale passed here is not used.
+            let at = rect.position.to_physical::<f64>(1.0);
+            app.monitor_from_point(at.x, at.y).ok().flatten()
+        });
+    icon_monitor
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .map_or(1.0, |m| m.scale_factor())
 }

@@ -507,6 +507,7 @@ fn parse_usage(stdout: &str) -> Result<ProviderUsage> {
         ));
     }
     Ok(ProviderUsage {
+        extra: None,
         plan: None,
         source: Some("agy /usage".to_string()),
         windows,

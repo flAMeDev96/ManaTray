@@ -232,6 +232,7 @@ impl UsageResponse {
         }
 
         Ok(ProviderUsage {
+            extra: None,
             plan: None,
             source: Some("Kimi Code API".to_string()),
             windows,
