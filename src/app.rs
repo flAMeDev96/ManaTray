@@ -167,7 +167,7 @@ fn set_pinned(pinned: bool, window: WebviewWindow, app: AppHandle) {
     let panel = app.state::<PanelState>();
     let placement = if pinned {
         // Position unknown: better to change nothing than delete a saved one.
-        let Ok(p) = window.outer_position() else {
+        let Ok(p) = window.inner_position() else {
             return;
         };
         Some(Placement { x: p.x, y: p.y })
@@ -637,7 +637,7 @@ fn setup_panel(app: &AppHandle) {
     let handle = app.clone();
     // `move` transfers `handle` into the closure so it can still use it later.
     window.on_window_event(move |event| match event {
-        WindowEvent::Moved(position) => user_moved(&handle, *position),
+        WindowEvent::Moved(_) => user_moved(&handle),
         WindowEvent::Resized(size) => user_resized(&handle, *size),
         // Other display scale: Windows rescales the window (not the user), and the
         // tray icon needs another size.
@@ -667,7 +667,7 @@ fn setup_panel(app: &AppHandle) {
 
 /// The panel was moved. If initiated by the user (dragging the title bar), it
 /// becomes a widget: remember the position (save with a delay, not on every pixel).
-fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
+fn user_moved(app: &AppHandle) {
     let panel = app.state::<PanelState>();
     let now = Instant::now();
     // Only while dragging the title bar (see `start_drag`, which also keeps the
@@ -682,6 +682,12 @@ fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
             }
         }
     }
+    let Some(window) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    let Ok(position) = window.inner_position() else {
+        return;
+    };
     let placement = Placement {
         x: position.x,
         y: position.y,
@@ -689,9 +695,7 @@ fn user_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
     let was_widget = panel.placement.lock().unwrap().replace(placement).is_some();
     panel.update(|stored| stored.position = Some(placement));
     if !was_widget {
-        if let Some(window) = app.get_webview_window(PANEL) {
-            let _ = window.set_always_on_top(false);
-        }
+        let _ = window.set_always_on_top(false);
         let _ = app.emit("panel-pinned", true);
     }
     save_soon(app);
@@ -787,7 +791,7 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     });
     // Dragging the left or top edge also moves the corner of a widget.
     if panel.is_widget()
-        && let Ok(p) = window.outer_position()
+        && let Ok(p) = window.inner_position()
     {
         let placement = Placement { x: p.x, y: p.y };
         *panel.placement.lock().unwrap() = Some(placement);
@@ -983,6 +987,10 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
 /// Moves and resizes the panel. Order matters with different display scales:
 /// move first, so the logical size is converted with the *target* monitor's
 /// scale, then move again in case Windows shifted the window while rescaling it.
+///
+/// `position` is the corner of the *visible* panel ("inner"). A resizable window
+/// has an invisible frame around it for grabbing the edges ("outer"), and
+/// `set_position` moves that one, so the difference is subtracted.
 fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32>, size: Size) {
     let panel = app.state::<PanelState>();
     // Our own move must not count as a user drag.
@@ -990,7 +998,14 @@ fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32
     panel.expect_own_resize();
     let _ = window.set_position(position);
     let _ = window.set_size(LogicalSize::new(size.width, size.height));
-    let _ = window.set_position(position);
+    let frame = match (window.inner_position(), window.outer_position()) {
+        (Ok(inner), Ok(outer)) => (inner.x - outer.x, inner.y - outer.y),
+        _ => (0, 0),
+    };
+    let _ = window.set_position(PhysicalPosition::new(
+        position.x - frame.0,
+        position.y - frame.1,
+    ));
 }
 
 /// After switching the view: apply that view's size without the panel jumping
@@ -999,8 +1014,8 @@ fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32
 fn resize_for_view(app: &AppHandle, window: &WebviewWindow) {
     let panel = app.state::<PanelState>();
     let (Ok(position), Ok(old), Ok(Some(monitor))) = (
-        window.outer_position(),
-        window.outer_size(),
+        window.inner_position(),
+        window.inner_size(),
         window.current_monitor(),
     ) else {
         return;

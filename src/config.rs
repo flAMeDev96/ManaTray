@@ -282,6 +282,13 @@ enabled = true
 
 /// Path to the configuration file.
 pub fn config_path() -> PathBuf {
+    // Development builds only: a separate folder, so testing does not touch the
+    // settings of an installed ManaTray.
+    if cfg!(debug_assertions)
+        && let Some(dir) = std::env::var_os("MANATRAY_DEV_CONFIG_DIR")
+    {
+        return PathBuf::from(dir).join("config.toml");
+    }
     // On Windows, `dirs::config_dir()` returns %APPDATA% (Roaming).
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))

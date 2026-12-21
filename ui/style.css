@@ -275,6 +275,11 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   gap: 10px;
 }
 .view[hidden] { display: none; }
+/* Slim scroll bar in the panel's colors instead of the light standard one. */
+.view {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 35%, transparent) transparent;
+}
 
 /* Status list in the sign-in menu */
 #provider-list { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }

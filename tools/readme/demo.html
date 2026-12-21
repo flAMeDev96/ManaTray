@@ -189,14 +189,14 @@
       <label><input type="radio" name="language" value="de"> Deutsch</label>
       <label><input type="radio" name="language" value="en"> English</label>
     </div>
-    <p id="language-error" class="muted hint" hidden></p>
+    <p id="language-error" class="muted hint" role="status" hidden></p>
 
     <h2 class="section-title" data-i18n="section.autostart"></h2>
     <label class="card switch-row">
       <span data-i18n="autostart.label"></span>
-      <input id="autostart" type="checkbox" role="switch">
+      <input id="autostart" type="checkbox" role="switch" aria-describedby="autostart-note">
     </label>
-    <p id="autostart-note" class="muted hint" hidden></p>
+    <p id="autostart-note" class="muted hint" role="status" hidden></p>
 
     <h2 class="section-title" data-i18n="section.order"></h2>
     <div class="card order-hint">

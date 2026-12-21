@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// Top-left corner of the panel in physical pixels.
+/// Top-left corner of the visible panel in physical pixels (without the
+/// invisible frame Windows adds for resizing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
     pub x: i32,
