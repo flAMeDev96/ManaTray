@@ -94,6 +94,11 @@ pub async fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // agy checks for updates in the background every 15 minutes, and that opens
+        // a console window for a moment. Off for ManaTray's own calls only
+        // (documented variable, ignored by other tools); agy still updates itself
+        // whenever the user runs it.
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         // If the future is cancelled (timeout), tokio terminates the process.
         .kill_on_drop(true);
     #[cfg(windows)]
@@ -341,5 +346,14 @@ mod tests {
         };
         assert!(err.printed());
         assert!(!format!("{err:?} {err}").contains("geheim"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agy_updater_is_off_for_our_calls() {
+        let cmd = crate::login::find_program("cmd.exe", &[]).expect("cmd.exe");
+        let args = ["/c", "echo %AGY_CLI_DISABLE_AUTO_UPDATE%"];
+        let output = tauri::async_runtime::block_on(run("cmd", &cmd, &args, TIMEOUT)).unwrap();
+        assert_eq!(output.trim(), "true");
     }
 }
