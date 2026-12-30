@@ -10,7 +10,7 @@ const intervalEl = document.getElementById("interval");
 const configErrorEl = document.getElementById("config-error");
 const template = document.getElementById("card-template");
 
-// Providers with a key/token entered in the panel (Credential Manager).
+// Providers with a key/token entered in the panel (system credential store).
 // Hint strings live in i18n.js; omitted `placeholder` = "API key".
 // `action`: "login" = launch official login CLI, "page" = open key page
 // (with `actionLabel` as button text, defaulting to "Open key page").
@@ -226,7 +226,7 @@ for (const radio of viewRadios) {
 invoke("get_compact").then(showCompact);
 
 // ---------------------------------------------------------------------------
-// Start with Windows. The checkbox always shows what is actually in effect;
+// Start at login. The checkbox always shows what is actually in effect;
 // the tray menu has the same switch (Rust emits "autostart-changed").
 // ---------------------------------------------------------------------------
 
@@ -238,7 +238,7 @@ function showAutostartNote(text) {
   autostartNote.hidden = !text;
 }
 
-/** Re-read when opening the settings: it can also be changed in Windows. */
+/** Re-read when opening the settings: it can also be changed in system settings. */
 async function updateAutostart() {
   const { enabled, available } = await invoke("get_autostart");
   autostartBox.checked = enabled;
@@ -262,6 +262,13 @@ listen("autostart-error", async (event) => {
   await updateAutostart();
   showAutostartNote(event.payload);
 });
+
+// Linux desktop without tray icons: the panel is the whole app and can be closed.
+const closeApp = document.getElementById("close-app");
+closeApp.addEventListener("click", () => invoke("hide_panel"));
+listen("no-tray", () => (closeApp.hidden = false));
+// Perhaps it was already known before this page was loaded.
+invoke("get_no_tray").then((noTray) => noTray && (closeApp.hidden = false));
 
 // Dragging the title bar (not the buttons): Rust starts moving the window.
 // Afterwards the panel stays in the new spot as a widget.
@@ -367,7 +374,7 @@ function moveProvider(id, delta) {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance: Match Windows / Light / Dark (logic in theme.js)
+// Appearance: System / Light / Dark (logic in theme.js)
 // ---------------------------------------------------------------------------
 
 for (const radio of document.querySelectorAll('input[name="theme"]')) {
@@ -804,7 +811,7 @@ function renderCard(p) {
   return card;
 }
 
-/** Apply language and version from the snapshot (even during a drag). */
+/** Apply platform, language and version from the snapshot (even during a drag). */
 function applySnapshotSettings() {
   // Discard stale login errors once the card reports values again - but only
   // values fetched after the failure, so a cancelled sign-in on a card that
@@ -822,7 +829,7 @@ function applySnapshotSettings() {
   for (const button of document.querySelectorAll("[data-login-for]")) {
     button.disabled = isLoginRunning(button.dataset.loginFor);
   }
-  if (window.manaI18n.setLang(snapshot.lang)) {
+  if (window.manaI18n.setContext(snapshot.lang, snapshot.platform)) {
     makeFormats();
     updatePinLabel();
     updateAutostart(); // its note is translated, too
@@ -849,7 +856,7 @@ function textColorOn(hex) {
   return luminance > 0.18 ? "#000000" : "#ffffff";
 }
 
-/** Apply Windows look: accent colors as CSS variables, translucency on/off.
+/** Apply system appearance: accent colors as CSS variables, translucency on/off.
  *  (`style.setProperty` is allowed under the strict CSP; inline HTML styles are not.) */
 function applyLook(look) {
   const root = document.documentElement;
@@ -864,8 +871,13 @@ function applyLook(look) {
   window.manaTheme.setTaskbar(look?.taskbar_color, look?.taskbar_light);
 }
 
+/** Has the first refresh finished? */
+let everRefreshed = false;
+
 function render() {
   if (!snapshot || drag) return;
+  // The app starts refreshing right away; every provider then has a value or an error.
+  everRefreshed ||= snapshot.providers.some((p) => p.usage || p.error);
   intervalEl.textContent = t("interval", { minutes: snapshot.refresh_minutes });
   refreshBtn.disabled = snapshot.refreshing;
   refreshBtn.classList.toggle("spinning", snapshot.refreshing);
@@ -896,6 +908,9 @@ function render() {
   cardsEl.replaceChildren();
   if (snapshot.providers.length === 0) {
     cardsEl.append(el("p", "empty", t("noProviders", { path: snapshot.config_path })));
+  } else if (shown.length === 0 && snapshot.platform !== "windows" && !everRefreshed) {
+    // macOS and Linux only know after the first refresh which logins exist.
+    cardsEl.append(el("p", "empty", t("loading")));
   } else if (shown.length === 0) {
     const empty = el("div", "empty");
     const button = el("button", null, t("openLogins"));
@@ -917,13 +932,18 @@ for (const card of authCards) {
   const input = card.querySelector("input");
   const status = card.querySelector(".status");
 
+  // Answers can overtake each other: only the one to the latest question counts.
+  let question = 0;
   const updateStatus = async () => {
+    const mine = ++question;
+    let text;
     try {
       const saved = await invoke("secret_saved", { provider });
-      status.textContent = saved ? t("auth.saved") : t("auth.notSaved");
+      text = saved ? t("auth.saved") : t("auth.notSaved");
     } catch (err) {
-      status.textContent = String(err);
+      text = String(err);
     }
+    if (mine === question) status.textContent = text;
   };
 
   // Save/Remove only: the quick-action button is not part of this lock.
@@ -934,6 +954,8 @@ for (const card of authCards) {
   const runLocked = async (action) => {
     if (buttons.some((b) => b.disabled)) return;
     buttons.forEach((b) => (b.disabled = true));
+    input.disabled = true; // text typed now would be lost
+    question++; // an older answer must not replace the result of this action
     try {
       await action();
       await updateStatus();
@@ -941,6 +963,7 @@ for (const card of authCards) {
       status.textContent = String(err);
     } finally {
       buttons.forEach((b) => (b.disabled = false));
+      input.disabled = false;
     }
   };
 

@@ -51,7 +51,7 @@ pub fn normalize(setting: Option<&str>) -> &'static str {
 }
 
 /// Resolve the config setting ("auto", "de", "en") into a language.
-/// Anything other than "de"/"en" follows Windows.
+/// Anything other than "de"/"en" follows the system.
 pub fn resolve(setting: Option<&str>) -> Lang {
     match normalize(setting) {
         "de" => Lang::De,
@@ -60,7 +60,7 @@ pub fn resolve(setting: Option<&str>) -> Lang {
     }
 }
 
-/// Windows display language: German -> German, everything else -> English.
+/// Display language of the system: German -> German, everything else -> English.
 pub fn system() -> Lang {
     match sys_locale::get_locale() {
         Some(locale) if locale.to_ascii_lowercase().starts_with("de") => Lang::De,

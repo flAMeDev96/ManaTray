@@ -11,6 +11,7 @@ use crate::config::{self, Config};
 use crate::i18n;
 use crate::look;
 use crate::model::{ProviderSnapshot, Snapshot};
+use crate::platform;
 use crate::providers::{self, NotConfigured, Provider};
 
 pub struct AppState {
@@ -49,7 +50,14 @@ impl AppState {
                     usage: None,
                     error: None,
                     updated_at: None,
-                    configured: p.configured_locally(),
+                    // Asking the key store can open a password dialog on macOS and
+                    // Linux. This runs before the app has a window, so leave it to
+                    // the first refresh there; until then the cards are hidden.
+                    configured: if cfg!(windows) {
+                        p.configured_locally()
+                    } else {
+                        Some(false)
+                    },
                 })
                 .collect(),
             refresh_minutes: config.refresh_minutes(),
@@ -59,6 +67,7 @@ impl AppState {
             lang: i18n::current(),
             language_setting: String::new(),
             app_version: env!("CARGO_PKG_VERSION"),
+            platform: platform::NAME,
             look: Default::default(),
         };
         let setting = i18n::normalize(config.language.as_deref()).to_string();
@@ -95,9 +104,9 @@ impl AppState {
         }
         drop(logins);
         // Read accent color fresh on every snapshot so a color changed in
-        // Windows takes effect no later than the next refresh.
-        let (accent_on_dark, accent_on_light) = look::accent_colors();
-        let (taskbar_color, taskbar_light) = look::taskbar_color();
+        // the system takes effect no later than the next refresh.
+        let (accent_on_dark, accent_on_light) = platform::accent_colors();
+        let (taskbar_color, taskbar_light) = platform::taskbar_color();
         snap.look = look::Look {
             accent_on_dark,
             accent_on_light,

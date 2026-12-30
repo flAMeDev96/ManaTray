@@ -45,7 +45,7 @@ use crate::secrets::Secret;
 const HOST: &str = "api.mistral.ai";
 const BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
 
-/// API key entered in the sign-in menu (Credential Manager).
+/// API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "mistral-api-key",
     validate: validate_key,

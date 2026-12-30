@@ -17,7 +17,7 @@ pub fn print_help() -> i32 {
     println!(
         "{}",
         trs!(
-            "Zeigt Restkontingente von KI-Abos im Windows-Infobereich.
+            "Zeigt Restkontingente von KI-Abos im Infobereich.
 
 Aufruf:
   manatray                             startet die Tray-App
@@ -27,7 +27,7 @@ Aufruf:
   manatray --remove-all-data           löscht Einstellungen und gespeicherte Schlüssel
   manatray --version                   zeigt die Version
   manatray --help                      zeigt diese Hilfe",
-            "Shows the remaining quota of your AI subscriptions in the Windows tray.
+            "Shows the remaining quota of your AI subscriptions in the system tray.
 
 Usage:
   manatray                             starts the tray app
@@ -187,13 +187,7 @@ pub fn list_chatgpt_workspaces() -> i32 {
             .codex_home
             .as_ref()
             .map(|h| h.display().to_string())
-            .unwrap_or_else(|| {
-                trs!(
-                    "Standard (%USERPROFILE%\\.codex)",
-                    "default (%USERPROFILE%\\.codex)"
-                )
-                .to_string()
-            });
+            .unwrap_or_else(|| trs!("Standard (~/.codex)", "default (~/.codex)").to_string());
         println!("{}", tr!("Codex-Anmeldung: {home}", "Codex login: {home}"));
         let workspaces = match login.result {
             Ok(list) => list,
@@ -239,9 +233,10 @@ pub fn list_chatgpt_workspaces() -> i32 {
         println!();
         println!(
             "{}",
-            trs!(
-                "  Vorschlag für %APPDATA%\\ManaTray\\config.toml:",
-                "  Suggestion for %APPDATA%\\ManaTray\\config.toml:"
+            tr!(
+                "  Vorschlag für {}:",
+                "  Suggestion for {}:",
+                crate::config::config_path().display()
             )
         );
         for w in workspaces.iter().filter(|w| !w.deactivated) {

@@ -1,5 +1,5 @@
-// Do not open a console window in release builds (tray-only app).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Windows: do not open a console window in release builds (tray-only app).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 // `#[macro_use]`: makes the `tr!`/`trs!` macros from i18n usable in all
 // subsequent modules. That is why this module is listed first.
@@ -14,6 +14,7 @@ mod login;
 mod look;
 mod model;
 mod placement;
+mod platform;
 mod providers;
 mod secrets;
 mod state;

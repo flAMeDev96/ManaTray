@@ -127,7 +127,9 @@ pub struct Snapshot {
     pub language_setting: String,
     /// Version from Cargo.toml. `env!` reads it at compile time.
     pub app_version: &'static str,
-    /// Windows appearance (accent color, translucent backdrop).
+    /// "windows", "macos" or "linux": the panel adapts its texts to it.
+    pub platform: &'static str,
+    /// Appearance of the system (accent color, translucent backdrop).
     pub look: crate::look::Look,
 }
 

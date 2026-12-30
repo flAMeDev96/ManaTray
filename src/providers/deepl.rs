@@ -25,7 +25,7 @@ use super::{Provider, http_client, read_json_limited};
 use crate::model::{ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
-/// The API key entered in the sign-in menu (Credential Manager).
+/// The API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "deepl-api-key",
     validate: validate_key,

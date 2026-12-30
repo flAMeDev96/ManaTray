@@ -1,5 +1,5 @@
 //! Shared building blocks for providers whose API key is entered in the panel
-//! and stored in Windows Credential Manager (Magnific, DeepL, ElevenLabs, ...).
+//! and stored in the system key store (Magnific, DeepL, ElevenLabs, ...).
 //!
 //! Each such provider does essentially the same thing: load the key, send a GET
 //! request, check HTTP status, parse JSON, and convert to windows. The recurring
@@ -15,7 +15,7 @@ use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 /// Loads the stored key. If missing: `NotConfigured` (the card stays hidden
 /// from the main panel and the sign-in menu shows "Not signed in").
 pub async fn load_key(secret: &'static Secret) -> Result<String> {
-    // Credential Manager blocks briefly: run on its own thread. `??` = thread error, then load error.
+    // Key store access can block: run on its own thread. `??` = thread error, then load error.
     match tokio::task::spawn_blocking(|| secret.load()).await?? {
         Some(key) => Ok(key),
         None => Err(NotConfigured(trs!(

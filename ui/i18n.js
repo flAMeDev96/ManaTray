@@ -1,8 +1,8 @@
 // Panel text in German and English.
 //
-// Rust decides which language applies (setting + Windows language) and sends it
+// Rust decides which language applies (setting + system language) and sends it
 // with every snapshot (`snapshot.lang`). Until the first snapshot arrives, we
-// guess from the browser language (= Windows language).
+// guess from the browser language.
 //
 // Static text in HTML carries an attribute with its key:
 //   data-i18n="key"          -> text content
@@ -21,21 +21,28 @@
       refresh: "Jetzt aktualisieren",
       "section.appearance": "Darstellung",
       "theme.label": "Farbschema",
-      "theme.system": "Wie Taskleiste",
+      "store.windows": "Windows Credential Manager",
+      "store.macos": "macOS-Schlüsselbund",
+      "store.linux": "Schlüsselbund des Desktops (Secret Service)",
+      "theme.system": "Wie das System",
+      "theme.system.windows": "Wie Taskleiste",
       "theme.light": "Hell",
       "theme.dark": "Dunkel",
       "section.view": "Ansicht",
       "view.normal": "Normal",
       "view.compact": "Kompakt",
       "compact.toggle": "Kompakte Ansicht",
+      closeApp: "ManaTray beenden",
       "section.autostart": "Autostart",
-      "autostart.label": "Mit Windows starten",
+      "autostart.label": "Beim Anmelden starten",
+      "autostart.label.windows": "Mit Windows starten",
       "autostart.debug": "Nur in der installierten Version verfügbar.",
       "extra.label": "Extra-Nutzung",
       "extra.inUse": "Kontingent leer – läuft über Extra-Nutzung",
       "extra.blocked": "zurzeit nicht nutzbar (Limit erreicht)",
       "section.language": "Sprache",
-      "language.auto": "Wie Windows",
+      "language.auto": "Wie das System",
+      "language.auto.windows": "Wie Windows",
       "section.order": "Reihenfolge",
       "order.hint": "Karten in der Hauptansicht mit gedrückter Maustaste an die gewünschte Stelle ziehen.",
       "order.reset": "Zurücksetzen",
@@ -43,31 +50,31 @@
       "auth.claude.recommended":
         "Empfohlen: „Mit Claude Code anmelden“ startet die offizielle Anmeldung von Claude Code (<code>claude auth login</code>) – der Browser öffnet sich, ManaTray findet die Anmeldung danach automatisch.",
       "auth.claude.alternative":
-        "Alternative: Wert des Cookies <code>sessionKey</code> von claude.ai hier eintragen (Browser: Entwicklertools → Speicher → Cookies). Wird im Windows Credential Manager gespeichert. claude.ai blockiert solche Abfragen aber oft (Cloudflare).",
+        "Alternative: Wert des Cookies <code>sessionKey</code> von claude.ai hier eintragen (Browser: Entwicklertools → Speicher → Cookies). Wird im {store} gespeichert. claude.ai blockiert solche Abfragen aber oft (Cloudflare).",
       "auth.hf":
-        "Unter huggingface.co → Settings → Access Tokens einen <em>Fine-grained</em> Token anlegen, nur mit dem Recht „Billing → Read billing usage and payment method status“. Wird im Windows Credential Manager gespeichert.",
+        "Unter huggingface.co → Settings → Access Tokens einen <em>Fine-grained</em> Token anlegen, nur mit dem Recht „Billing → Read billing usage and payment method status“. Wird im {store} gespeichert.",
       "auth.magnific":
-        "Im Magnific-Dashboard unter API einen API-Key anlegen (ab einem bezahlten Abo enthalten). Die Abfrage der Credits kostet laut Magnific nichts. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "Im Magnific-Dashboard unter API einen API-Key anlegen (ab einem bezahlten Abo enthalten). Die Abfrage der Credits kostet laut Magnific nichts. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.copilot":
-        "GitHub → Settings → Developer settings → Fine-grained tokens: Token mit der Kontoberechtigung „Plan“ (nur lesen) anlegen. Abo-Stufe in der Konfiguration im Abschnitt <code>[providers.copilot]</code> angeben: <code>plan = \"pro\"</code> (oder \"pro+\", \"max\"). Nur für selbst bezahlte Abos. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "GitHub → Settings → Developer settings → Fine-grained tokens: Token mit der Kontoberechtigung „Plan“ (nur lesen) anlegen. Abo-Stufe in der Konfiguration im Abschnitt <code>[providers.copilot]</code> angeben: <code>plan = \"pro\"</code> (oder \"pro+\", \"max\"). Nur für selbst bezahlte Abos. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.zai":
-        "z.ai → API Keys → Personal Coding Plan: Key anlegen (Form <code>id.secret</code>). Für BigModel (China) in der Konfiguration <code>region = \"china\"</code> setzen. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "z.ai → API Keys → Personal Coding Plan: Key anlegen (Form <code>id.secret</code>). Für BigModel (China) in der Konfiguration <code>region = \"china\"</code> setzen. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.minimax":
-        "MiniMax-Plattform → Plan Details: den M-Plan-Key (<code>sk-cp-…</code>) kopieren, nicht den Pay-as-you-go-Key. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "MiniMax-Plattform → Plan Details: den M-Plan-Key (<code>sk-cp-…</code>) kopieren, nicht den Pay-as-you-go-Key. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.kimi":
-        "Kimi-Code-Konsole: API-Key anlegen (nicht der Key von platform.moonshot.ai). Für internationale Konten in der Konfiguration <code>region = \"global\"</code> setzen. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "Kimi-Code-Konsole: API-Key anlegen (nicht der Key von platform.moonshot.ai). Für internationale Konten in der Konfiguration <code>region = \"global\"</code> setzen. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.mistral":
-        "API-Key aus console.mistral.ai (API Keys) oder der Vibe-Key aus chat.mistral.ai → Code → Extensions. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "API-Key aus console.mistral.ai (API Keys) oder der Vibe-Key aus chat.mistral.ai → Code → Extensions. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.elevenlabs":
-        "ElevenLabs → Developers → API Keys: Key anlegen (Lesezugriff auf „User“ genügt). Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "ElevenLabs → Developers → API Keys: Key anlegen (Lesezugriff auf „User“ genügt). Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.deepl":
-        "DeepL-Konto → API Keys: Key kopieren (Free-Keys enden auf <code>:fx</code>). Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "DeepL-Konto → API Keys: Key kopieren (Free-Keys enden auf <code>:fx</code>). Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.opencode":
-        "OpenCode-Konsole → API-Keys: denselben Key eintragen, den du für OpenCode Go nutzt. Ist die OpenCode CLI mit Go angemeldet, findet ManaTray den Key meist selbst. Nur mit Go-Abo, die Gratis-Modelle haben kein Kontingent. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "OpenCode-Konsole → API-Keys: denselben Key eintragen, den du für OpenCode Go nutzt. Ist die OpenCode CLI mit Go angemeldet, findet ManaTray den Key meist selbst. Nur mit Go-Abo, die Gratis-Modelle haben kein Kontingent. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.openrouter":
-        "OpenRouter → Settings → Keys: Key anlegen (<code>sk-or-…</code>). Zeigt Key-Limit und Gratis-Anfragen; das Guthaben des Kontos nur mit einem Management-Key. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "OpenRouter → Settings → Keys: Key anlegen (<code>sk-or-…</code>). Zeigt Key-Limit und Gratis-Anfragen; das Guthaben des Kontos nur mit einem Management-Key. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.deepseek":
-        "DeepSeek-Plattform → API Keys: Key anlegen. Zeigt das Guthaben des Kontos. Experimentell, noch ungetestet. Wird im Windows Credential Manager gespeichert.",
+        "DeepSeek-Plattform → API Keys: Key anlegen. Zeigt das Guthaben des Kontos. Experimentell, noch ungetestet. Wird im {store} gespeichert.",
       "auth.apiKey": "API-Key",
       "keypage.open": "Key-Seite öffnen",
       "keypage.token": "Token erstellen (vorausgefüllt)",
@@ -118,15 +125,21 @@
       refresh: "Refresh now",
       "section.appearance": "Appearance",
       "theme.label": "Color scheme",
-      "theme.system": "Match taskbar",
+      "store.windows": "Windows Credential Manager",
+      "store.macos": "macOS Keychain",
+      "store.linux": "desktop keyring (Secret Service)",
+      "theme.system": "Match system",
+      "theme.system.windows": "Match taskbar",
       "theme.light": "Light",
       "theme.dark": "Dark",
       "section.view": "View",
       "view.normal": "Normal",
       "view.compact": "Compact",
       "compact.toggle": "Compact view",
+      closeApp: "Quit ManaTray",
       "section.autostart": "Startup",
-      "autostart.label": "Start with Windows",
+      "autostart.label": "Start at login",
+      "autostart.label.windows": "Start with Windows",
       "autostart.debug": "Only available in the installed version.",
       "extra.label": "Extra usage",
       "extra.inUse": "Quota used up – running on extra usage",
@@ -140,31 +153,31 @@
       "auth.claude.recommended":
         "Recommended: “Sign in with Claude Code” starts Claude Code's official sign-in (<code>claude auth login</code>) – your browser opens and ManaTray picks up the login automatically.",
       "auth.claude.alternative":
-        "Alternative: enter the value of the <code>sessionKey</code> cookie from claude.ai here (browser: developer tools → storage → cookies). Stored in the Windows Credential Manager. claude.ai often blocks such requests, though (Cloudflare).",
+        "Alternative: enter the value of the <code>sessionKey</code> cookie from claude.ai here (browser: developer tools → storage → cookies). Stored in the {store}. claude.ai often blocks such requests, though (Cloudflare).",
       "auth.hf":
-        "At huggingface.co → Settings → Access Tokens, create a <em>fine-grained</em> token with only the permission “Billing → Read billing usage and payment method status”. Stored in the Windows Credential Manager.",
+        "At huggingface.co → Settings → Access Tokens, create a <em>fine-grained</em> token with only the permission “Billing → Read billing usage and payment method status”. Stored in the {store}.",
       "auth.magnific":
-        "Create an API key in the Magnific dashboard under API (included with a paid plan). According to Magnific, checking credits is free. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "Create an API key in the Magnific dashboard under API (included with a paid plan). According to Magnific, checking credits is free. Experimental, not yet tested. Stored in the {store}.",
       "auth.copilot":
-        "GitHub → Settings → Developer settings → Fine-grained tokens: create a token with the account permission “Plan” (read-only). Set your plan in the configuration, in the <code>[providers.copilot]</code> section: <code>plan = \"pro\"</code> (or \"pro+\", \"max\"). Only for personally paid plans. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "GitHub → Settings → Developer settings → Fine-grained tokens: create a token with the account permission “Plan” (read-only). Set your plan in the configuration, in the <code>[providers.copilot]</code> section: <code>plan = \"pro\"</code> (or \"pro+\", \"max\"). Only for personally paid plans. Experimental, not yet tested. Stored in the {store}.",
       "auth.zai":
-        "z.ai → API Keys → Personal Coding Plan: create a key (form <code>id.secret</code>). For BigModel (China), set <code>region = \"china\"</code> in the configuration. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "z.ai → API Keys → Personal Coding Plan: create a key (form <code>id.secret</code>). For BigModel (China), set <code>region = \"china\"</code> in the configuration. Experimental, not yet tested. Stored in the {store}.",
       "auth.minimax":
-        "MiniMax platform → Plan Details: copy the M Plan key (<code>sk-cp-…</code>), not the pay-as-you-go key. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "MiniMax platform → Plan Details: copy the M Plan key (<code>sk-cp-…</code>), not the pay-as-you-go key. Experimental, not yet tested. Stored in the {store}.",
       "auth.kimi":
-        "Kimi Code console: create an API key (not the key from platform.moonshot.ai). For international accounts, set <code>region = \"global\"</code> in the configuration. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "Kimi Code console: create an API key (not the key from platform.moonshot.ai). For international accounts, set <code>region = \"global\"</code> in the configuration. Experimental, not yet tested. Stored in the {store}.",
       "auth.mistral":
-        "API key from console.mistral.ai (API Keys) or the Vibe key from chat.mistral.ai → Code → Extensions. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "API key from console.mistral.ai (API Keys) or the Vibe key from chat.mistral.ai → Code → Extensions. Experimental, not yet tested. Stored in the {store}.",
       "auth.elevenlabs":
-        "ElevenLabs → Developers → API Keys: create a key (read access to “User” is enough). Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "ElevenLabs → Developers → API Keys: create a key (read access to “User” is enough). Experimental, not yet tested. Stored in the {store}.",
       "auth.deepl":
-        "DeepL account → API Keys: copy your key (free keys end in <code>:fx</code>). Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "DeepL account → API Keys: copy your key (free keys end in <code>:fx</code>). Experimental, not yet tested. Stored in the {store}.",
       "auth.opencode":
-        "OpenCode console → API keys: enter the same key you use for OpenCode Go. If the OpenCode CLI is signed in to Go, ManaTray usually finds the key itself. Only with a Go subscription, the free models have no quota. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "OpenCode console → API keys: enter the same key you use for OpenCode Go. If the OpenCode CLI is signed in to Go, ManaTray usually finds the key itself. Only with a Go subscription, the free models have no quota. Experimental, not yet tested. Stored in the {store}.",
       "auth.openrouter":
-        "OpenRouter → Settings → Keys: create a key (<code>sk-or-…</code>). Shows the key limit and free requests; the account balance only with a management key. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "OpenRouter → Settings → Keys: create a key (<code>sk-or-…</code>). Shows the key limit and free requests; the account balance only with a management key. Experimental, not yet tested. Stored in the {store}.",
       "auth.deepseek":
-        "DeepSeek platform → API keys: create a key. Shows the account balance. Experimental, not yet tested. Stored in the Windows Credential Manager.",
+        "DeepSeek platform → API keys: create a key. Shows the account balance. Experimental, not yet tested. Stored in the {store}.",
       "auth.apiKey": "API key",
       "keypage.open": "Open key page",
       "keypage.token": "Create token (pre-filled)",
@@ -212,10 +225,15 @@
 
   let lang = (navigator.language ?? "").toLowerCase().startsWith("de") ? "de" : "en";
 
-  /** Text for key; `{name}` is replaced by `vars.name`. */
+  let platform = document.documentElement.dataset.platform;
+
+  // Short labels can override the default per platform. Long hints share {store}.
   function t(key, vars = {}) {
-    const text = TEXTS[lang][key] ?? TEXTS.de[key] ?? key;
-    return text.replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? ""));
+    const texts = TEXTS[lang];
+    const text = texts[`${key}.${platform}`] ?? texts[key] ?? TEXTS.de[key] ?? key;
+    return text.replace(/\{(\w+)\}/g, (_, name) => String(
+      name === "store" ? texts[`store.${platform}`] : vars[name] ?? ""
+    ));
   }
 
   /** Re-apply all static text in the HTML. */
@@ -241,10 +259,14 @@
     }
   }
 
-  /** Switch language; returns whether anything changed. */
-  function setLang(next) {
-    if (next === lang || !TEXTS[next]) return false;
-    lang = next;
+  /** Refresh static and dynamic labels even if only the platform guess changed. */
+  function setContext(nextLang, nextPlatform) {
+    if (!TEXTS[nextLang]) nextLang = lang;
+    if (!["windows", "macos", "linux"].includes(nextPlatform)) nextPlatform = platform;
+    if (nextLang === lang && nextPlatform === platform) return false;
+    lang = nextLang;
+    platform = nextPlatform;
+    document.documentElement.dataset.platform = platform;
     apply();
     return true;
   }
@@ -252,6 +274,6 @@
   // For date/time: 24-hour format in both languages.
   const locale = () => (lang === "de" ? "de-DE" : "en-GB");
 
-  window.manaI18n = { t, setLang, apply, locale, get lang() { return lang; } };
+  window.manaI18n = { t, setContext, apply, locale, get lang() { return lang; } };
   apply();
 })();

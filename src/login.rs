@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::config::Config;
+use crate::platform;
 
 /// A login command described by a provider (`Provider::login_command`).
 #[derive(Debug, Clone)]
@@ -28,73 +29,52 @@ impl LoginCommand {
     /// Deduplication key for "is a login already running?": same executable and
     /// same Codex directory = same login, even when shared by two cards.
     pub fn lock_key(&self) -> String {
-        format!("{}|{:?}", self.program.display(), self.env).to_lowercase()
+        let mut key = platform::path_key(&self.program);
+        for (name, value) in &self.env {
+            key.push_str(&format!("|{name}={}", platform::path_key(value)));
+        }
+        key
+    }
+
+    /// The command as the standard library runs it, with arguments and environment.
+    /// Working directory: the user's home directory instead of ManaTray's (arbitrary) one.
+    /// (Linux hands the parts to a terminal program instead, see platform/linux.rs.)
+    #[cfg(not(target_os = "linux"))]
+    pub fn to_command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args);
+        for (key, value) in &self.env {
+            command.env(key, value);
+        }
+        if let Some(home) = dirs::home_dir() {
+            command.current_dir(home);
+        }
+        command
     }
 }
 
-/// Absolute path on a local drive letter: no network paths like `\\server\share`
-/// (Windows would otherwise probe them over SMB), no mapped network drives and
-/// no drive-relative paths like `C:agy.exe` (resolved against the drive's
-/// current directory). Does not touch the file system.
-pub fn is_local_path(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    // `match` with a guard: only `C:` or `\\?\C:` prefixes yield a drive letter.
-    let drive = match path.components().next() {
-        Some(Component::Prefix(p)) => match p.kind() {
-            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
-            _ => return false,
-        },
-        _ => return false,
-    };
-    path.is_absolute() && !is_network_drive(drive)
+/// Locates a program by its name without ".exe": first in known install locations
+/// (`preferred`, complete paths), then in the usual folders of this system, then
+/// in PATH. This ensures the real installation wins over an unrelated binary of
+/// the same name earlier in PATH.
+pub fn find_program(name: &str, preferred: &[PathBuf]) -> Option<PathBuf> {
+    program_candidates(name, preferred).next()
 }
 
-/// Whether a drive letter is mapped to a network share (e.g. `Z:` -> `\\nas\data`).
-#[cfg(windows)]
-fn is_network_drive(letter: u8) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    // Return value for network drives (documented constant, see GetDriveTypeW).
-    const DRIVE_REMOTE: u32 = 4;
-    // Win32 expects a NUL-terminated UTF-16 string ("Z:\\\0").
-    let root: Vec<u16> = format!("{}:\\", letter as char)
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `root` is a valid NUL-terminated string that outlives the call.
-    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
-}
-
-#[cfg(not(windows))]
-fn is_network_drive(_letter: u8) -> bool {
-    false
-}
-
-/// Only real, local `.exe` files (see `is_local_path`).
-pub fn is_local_exe(path: &Path) -> bool {
-    let is_exe = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-    // Pure path checks first, filesystem access last (no network access for
-    // rejected paths).
-    is_exe && is_local_path(path) && path.is_file()
-}
-
-/// Locates an executable: first in known install locations (`preferred`), then
-/// in PATH directories. This ensures the real installation wins over an
-/// unrelated binary of the same name earlier in PATH.
-pub fn find_program(exe: &str, preferred: &[PathBuf]) -> Option<PathBuf> {
-    let from_path: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .map(|dir| dir.join(exe))
-                .collect()
-        })
-        .unwrap_or_default();
+/// Like `find_program`, but all matches in search order. An iterator is "lazy":
+/// it only checks the next file when somebody asks for the next match.
+pub fn program_candidates(name: &str, preferred: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+    let exe = platform::exe_name(name);
+    let mut dirs = platform::program_dirs();
+    if let Some(paths) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&paths));
+    }
+    let in_dirs = dirs.into_iter().map(move |dir| dir.join(&exe));
     preferred
         .iter()
         .cloned()
-        .chain(from_path)
-        .find(|p| is_local_exe(p))
+        .chain(in_dirs)
+        .filter(|path| platform::is_program(path))
 }
 
 /// Error message when the login CLI is not installed.
@@ -108,25 +88,7 @@ pub fn not_installed(name: &str) -> anyhow::Error {
 /// Starts the login in a new visible console window and returns the
 /// running child process (to wait for completion).
 pub fn spawn(cmd: &LoginCommand) -> Result<std::process::Child> {
-    let mut command = std::process::Command::new(&cmd.program);
-    command.args(&cmd.args);
-    for (key, value) in &cmd.env {
-        command.env(key, value);
-    }
-    // Working directory: the user's home directory instead of ManaTray's (arbitrary) directory.
-    if let Some(home) = dirs::home_dir() {
-        command.current_dir(home);
-    }
-    #[cfg(windows)]
-    {
-        // `CommandExt` extends `Command` with Windows-specific options.
-        // CREATE_NEW_CONSOLE: separate window where the user can see progress and
-        // paste a code if needed. It closes automatically once the login exits.
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        command.creation_flags(CREATE_NEW_CONSOLE);
-    }
-    command.spawn().with_context(|| {
+    platform::spawn_login(cmd).with_context(|| {
         tr!(
             "Anmeldung ließ sich nicht starten",
             "Could not start sign-in"
@@ -171,8 +133,11 @@ pub fn key_page(kind: &str, config: &Config) -> Option<&'static str> {
     Some(url)
 }
 
-/// WinGet packages directory, e.g. for the Codex CLI.
+/// WinGet packages directory (Windows only), e.g. for the Codex CLI.
 pub fn winget_packages() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
     dirs::data_local_dir().map(|d| d.join("Microsoft").join("WinGet").join("Packages"))
 }
 
@@ -225,43 +190,8 @@ mod tests {
         assert!(key_page("copilot", &cfg).unwrap().contains("plan=read"));
     }
 
-    /// Launches a brief cmd window (flashes briefly), so only run on request:
-    /// `cargo test -- --ignored spawn`.
-    #[test]
-    #[ignore]
-    fn spawn_runs_with_env_and_reports_exit() {
-        let cmd = find_program("cmd.exe", &[]).expect("cmd.exe");
-        let ok = LoginCommand {
-            program: cmd.clone(),
-            // Exit code 0 only if the environment variable is passed through.
-            args: vec![
-                "/c",
-                "if \"%CODEX_HOME%\"==\"C:\\x\" (exit 0) else (exit 3)",
-            ],
-            env: vec![("CODEX_HOME", PathBuf::from(r"C:\x"))],
-        };
-        assert!(spawn(&ok).unwrap().wait().unwrap().success());
-        let fail = LoginCommand {
-            program: cmd,
-            args: vec!["/c", "exit 3"],
-            env: Vec::new(),
-        };
-        assert!(!spawn(&fail).unwrap().wait().unwrap().success());
-    }
-
     #[test]
     fn missing_program_is_none() {
-        assert!(find_program("gibt-es-sicher-nicht-12345.exe", &[]).is_none());
-    }
-
-    #[test]
-    fn only_local_exe_files() {
-        // Network paths and non-exe files are rejected (without touching the network:
-        // the prefix check runs before `is_file`).
-        assert!(!is_local_exe(Path::new(r"\\server\share\codex.exe")));
-        assert!(!is_local_exe(Path::new(r"relative\codex.exe")));
-        let cmd = find_program("cmd.exe", &[]).expect("cmd.exe in PATH");
-        assert!(is_local_exe(&cmd));
-        assert!(!is_local_exe(&cmd.with_extension("bat")));
+        assert!(find_program("gibt-es-sicher-nicht-12345", &[]).is_none());
     }
 }

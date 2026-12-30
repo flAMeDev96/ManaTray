@@ -33,6 +33,7 @@
   });
 
   const snapshot = {
+    platform: "windows",
     providers: [
       card("claude", "Claude", "Pro", "OAuth (Claude Code)", [win(h5, 0.62, 2.4), win(week, 0.41, 75)]),
       card("chatgpt", "ChatGPT", "Plus", de ? "Codex-Anmeldung" : "Codex login", [win(h5, 0.88, 3.1), win(week, 0.74, 140)]),

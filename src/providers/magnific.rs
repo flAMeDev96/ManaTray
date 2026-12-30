@@ -25,7 +25,7 @@ use crate::secrets::Secret;
 
 const ACCOUNT_URL: &str = "https://api.magnific.com/v2/account";
 
-/// The API key entered in the sign-in menu (Credential Manager).
+/// The API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "magnific-api-key",
     validate: validate_key,
@@ -58,7 +58,7 @@ impl Provider for Magnific {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Credential Manager blocks briefly: run on its own thread (see codex.rs).
+        // Key store access can block: run on its own thread (see codex.rs).
         let Some(key) = tokio::task::spawn_blocking(|| SECRET.load()).await?? else {
             return Err(NotConfigured(trs!(
                 "nicht angemeldet (kein API-Key eingetragen)",

@@ -1,5 +1,6 @@
 //! The Tauri app: tray icon, panel window, and background refresh.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use tauri::{
 use crate::config;
 use crate::model::Snapshot;
 use crate::placement::{Area, Placement, Saved, Size};
+use crate::platform;
 use crate::providers;
 use crate::secrets::Secret;
 use crate::state::AppState;
@@ -26,11 +28,12 @@ const PANEL: &str = "panel";
 /// Clicking the tray icon while the panel is open causes the panel to lose
 /// focus on mouse-down and hide itself. The click only fires on mouse-up.
 /// Therefore we record on mouse-down whether the panel was open (or had
-/// just been open) and decide on mouse-up accordingly.
+/// just been open) and decide on mouse-up accordingly. (Linux only reports the
+/// mouse-up; then both happen at once, see `toggle_panel`.)
 #[derive(Default)]
 struct PanelState {
     hidden_at: Mutex<Option<Instant>>,
-    open_at_press: Mutex<bool>,
+    open_at_press: Mutex<Option<bool>>,
     /// With `--show`: panel does not hide on focus loss (test mode).
     test_pinned: bool,
     /// Widget position (freely moved, see placement.rs); `None` = flyout at tray.
@@ -53,12 +56,24 @@ struct PanelState {
     save_pending: Mutex<bool>,
     /// When the panel last lost focus (for tray clicks in widget mode).
     blurred_at: Mutex<Option<Instant>>,
+    /// Counts openings and tray clicks: a delayed hide (Linux) only applies if
+    /// nothing happened in the meantime.
+    generation: AtomicU64,
+    /// Size at the last resize event (Linux repeats the event without a change).
+    last_size: Mutex<Option<PhysicalSize<u32>>>,
+    /// The desktop shows no tray icons (GNOME without an extension). The panel is
+    /// then the only way to reach ManaTray: it stays open, closing it quits.
+    no_tray: AtomicBool,
 }
 
 impl PanelState {
     /// Does the panel stay open when clicking elsewhere?
     fn keep_open(&self) -> bool {
-        self.test_pinned || self.placement.lock().unwrap().is_some()
+        self.test_pinned || self.has_no_tray() || self.is_widget()
+    }
+
+    fn has_no_tray(&self) -> bool {
+        self.no_tray.load(Ordering::Relaxed)
     }
 
     fn is_widget(&self) -> bool {
@@ -105,7 +120,14 @@ impl PanelState {
 
     /// The next moments' size changes come from us (see `user_resized`).
     fn expect_own_resize(&self) {
-        *self.own_resize_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(150));
+        // Without mouse information (Linux) this is the only protection, and
+        // the window manager may take a moment to answer: wait longer there.
+        let wait = if platform::mouse_button_down().is_some() {
+            150
+        } else {
+            1000
+        };
+        *self.own_resize_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(wait));
         *self.resized_at.lock().unwrap() = None;
     }
 }
@@ -150,8 +172,18 @@ fn request_refresh(state: &AppState) {
 }
 
 #[tauri::command]
-fn hide_panel(window: WebviewWindow) {
+fn hide_panel(window: WebviewWindow, app: AppHandle) {
+    if app.state::<PanelState>().has_no_tray() {
+        app.exit(0);
+        return;
+    }
     let _ = window.hide();
+}
+
+/// Is the panel the only way to reach the app (then it shows a close button)?
+#[tauri::command]
+fn get_no_tray(panel: State<'_, PanelState>) -> bool {
+    panel.has_no_tray()
 }
 
 /// Is the panel currently a widget (freely placed, stays open)?
@@ -167,10 +199,16 @@ fn set_pinned(pinned: bool, window: WebviewWindow, app: AppHandle) {
     let panel = app.state::<PanelState>();
     let placement = if pinned {
         // Position unknown: better to change nothing than delete a saved one.
-        let Ok(p) = window.inner_position() else {
+        let Some(here) = corner(&window) else {
             return;
         };
-        Some(Placement { x: p.x, y: p.y })
+        // Wayland does not tell positions: only "stays open" counts there, and a
+        // position saved in another session is kept.
+        let saved = panel.stored.lock().unwrap().position;
+        match saved {
+            Some(saved) if !platform::can_place_windows() => Some(saved),
+            _ => Some(here),
+        }
     } else {
         None
     };
@@ -178,7 +216,7 @@ fn set_pinned(pinned: bool, window: WebviewWindow, app: AppHandle) {
     panel.update(|stored| stored.position = placement);
     panel.persist();
     // Widget = normal window; flyout = always on top (like Windows flyouts).
-    let _ = window.set_always_on_top(placement.is_none());
+    let _ = window.set_always_on_top(placement.is_none() && !panel.has_no_tray());
     let _ = app.emit("panel-pinned", placement.is_some());
 }
 
@@ -197,7 +235,7 @@ fn set_compact(compact: bool, window: WebviewWindow, app: AppHandle) {
     resize_for_view(&app, &window);
 }
 
-/// "Start with Windows" for the settings view.
+/// "Start with Windows" / "Start at login" for the settings view.
 #[derive(Clone, serde::Serialize)]
 struct Autostart {
     enabled: bool,
@@ -208,7 +246,7 @@ struct Autostart {
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> Autostart {
     let enabled = autostart_enabled();
-    // It may have been changed in the Windows settings: keep the menu in sync.
+    // It may have been changed in the system settings: keep the menu in sync.
     let _ = app.state::<TrayMenu>().autostart.set_checked(enabled);
     Autostart {
         enabled,
@@ -222,19 +260,29 @@ fn set_autostart(enabled: bool, app: AppHandle) -> Result<(), String> {
 }
 
 /// The panel reports: mouse button pressed on the title bar. From now on,
-/// moves count as user intent, and Windows takes over dragging.
+/// moves count as user intent, and the system takes over dragging.
 #[tauri::command]
 fn start_drag(window: WebviewWindow, app: AppHandle) {
-    *app.state::<PanelState>().drag_until.lock().unwrap() =
-        Some(Instant::now() + Duration::from_secs(3));
-    // Windows reports no "drag finished" through Tauri, so watch the mouse
-    // button: while it is held (even without moving), the drag stays active;
-    // shortly after release it ends. Gives up after two minutes.
-    std::thread::spawn(move || {
+    // Without mouse information (Linux) nobody ends the drag early: keep it short.
+    let first = if platform::mouse_button_down().is_some() {
+        3
+    } else {
+        1
+    };
+    if platform::can_place_windows() {
+        *app.state::<PanelState>().drag_until.lock().unwrap() =
+            Some(Instant::now() + Duration::from_secs(first));
+    }
+    // Tauri reports no "drag finished", so watch the mouse button: while it is
+    // held (even without moving), the drag stays active; shortly after release it
+    // ends. Gives up after two minutes. Where the button is unknown (Linux), every
+    // move extends the drag instead (see `user_moved`).
+    let watch_mouse = move || {
         let started = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(50));
-            let held = mouse_button_down() && started.elapsed() < Duration::from_secs(120);
+            let held = platform::mouse_button_down() == Some(true)
+                && started.elapsed() < Duration::from_secs(120);
             let panel = app.state::<PanelState>();
             let mut drag = panel.drag_until.lock().unwrap();
             // `None`: the drag was ended elsewhere (mode change, programmatic move).
@@ -247,7 +295,10 @@ fn start_drag(window: WebviewWindow, app: AppHandle) {
                 return;
             }
         }
-    });
+    };
+    if platform::mouse_button_down().is_some() {
+        std::thread::spawn(watch_mouse);
+    }
     let _ = window.start_dragging();
 }
 
@@ -402,36 +453,52 @@ fn set_language(
     config::save_language(&setting).map_err(|e| format!("{e:#}"))
 }
 
-/// Is a secret saved in Credential Manager for this provider?
+/// Is a secret saved in the key store for this provider?
 /// The value itself is never sent back to the panel, only yes/no.
 #[tauri::command]
-fn secret_saved(provider: String, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
-    let saved = secret(&provider, &state)?
-        .load()
-        .map_err(|e| format!("{e:#}"))?;
-    Ok(saved.is_some())
+async fn secret_saved(provider: String, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let secret = secret(&provider, &state)?;
+    key_store(move || {
+        let saved = secret.load()?.is_some();
+        // On Linux "refused" looks like "nothing saved"; here the user should know.
+        if !saved && secret.is_paused() {
+            return Err(secret.no_access());
+        }
+        Ok(saved)
+    })
+    .await
+}
+
+/// The key store may show a password dialog (macOS, Linux) and wait for the user.
+/// Tauri runs normal commands on the main thread, which would freeze the panel;
+/// `async` commands and `spawn_blocking` keep it free.
+async fn key_store<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// Saves the secret and refreshes immediately.
 /// A `Result<_, String>` arrives in the panel as a rejected Promise with the message.
 #[tauri::command]
-fn set_secret(
+async fn set_secret(
     provider: String,
     value: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    secret(&provider, &state)?
-        .store(&value)
-        .map_err(|e| format!("{e:#}"))?;
+    let secret = secret(&provider, &state)?;
+    key_store(move || secret.store(&value)).await?;
     state.refresh_now.notify_one();
     Ok(())
 }
 
 #[tauri::command]
-fn clear_secret(provider: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    secret(&provider, &state)?
-        .delete()
-        .map_err(|e| format!("{e:#}"))?;
+async fn clear_secret(provider: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let secret = secret(&provider, &state)?;
+    key_store(move || secret.delete()).await?;
     state.refresh_now.notify_one();
     Ok(())
 }
@@ -447,7 +514,9 @@ pub fn run(show_on_start: bool) {
         // Must be the first plugin: if the app is launched a second time,
         // the new instance exits and the running one opens its panel.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_panel(app, None, true);
+            // On Linux this arrives on a background thread; windows belong to the main one.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || show_panel(&handle, None, true));
         }))
         // Opens web pages in the default browser (only from Rust, with fixed URLs).
         .plugin(tauri_plugin_opener::init())
@@ -470,6 +539,7 @@ pub fn run(show_on_start: bool) {
             start_login,
             open_key_page,
             get_pinned,
+            get_no_tray,
             set_pinned,
             get_compact,
             set_compact,
@@ -478,8 +548,21 @@ pub fn run(show_on_start: bool) {
             start_drag
         ])
         .setup(move |app| {
-            build_tray(app.handle())?;
+            platform::setup(app);
+            // Before the tray icon: its colors depend on light or dark mode.
+            if let Some(theme) = app
+                .get_webview_window(PANEL)
+                .and_then(|window| window.theme().ok())
+            {
+                platform::remember_theme(theme);
+            }
             setup_panel(app.handle());
+            match build_tray(app.handle()) {
+                Ok(()) => check_for_tray(app.handle()),
+                // Linux without D-Bus: there cannot be a tray icon.
+                Err(_) if cfg!(target_os = "linux") => open_without_tray(app.handle()),
+                Err(err) => return Err(err.into()),
+            }
             spawn_refresh_loop(app.handle().clone(), state.clone());
             // Placed as a widget: show immediately at its last position.
             let widget = app
@@ -491,7 +574,7 @@ pub fn run(show_on_start: bool) {
             if show_on_start {
                 show_panel(app.handle(), None, true);
             } else if widget {
-                // Without focus: on Windows startup the widget should not interrupt anything.
+                // Without focus: at login the widget should not interrupt anything.
                 show_panel(app.handle(), None, false);
             }
             Ok(())
@@ -521,23 +604,19 @@ struct TrayMenu {
 }
 
 /// Tray menu texts in the current language.
-fn tray_labels() -> [&'static str; 5] {
+fn tray_labels() -> [String; 5] {
     // In debug builds autostart would point to target\debug (with a console window),
     // so it is disabled there. `cfg!(...)` is a compile-time bool: true/false.
-    let autostart = if cfg!(debug_assertions) {
-        trs!(
-            "Mit Windows starten (nur Release-Build)",
-            "Start with Windows (release build only)"
-        )
-    } else {
-        trs!("Mit Windows starten", "Start with Windows")
-    };
+    let mut autostart = platform::autostart_label().to_string();
+    if cfg!(debug_assertions) {
+        autostart.push_str(trs!(" (nur Release-Build)", " (release build only)"));
+    }
     [
-        trs!("Panel öffnen", "Open panel"),
-        trs!("Jetzt aktualisieren", "Refresh now"),
-        trs!("Konfiguration öffnen", "Open configuration"),
+        trs!("Panel öffnen", "Open panel").to_string(),
+        trs!("Jetzt aktualisieren", "Refresh now").to_string(),
+        trs!("Konfiguration öffnen", "Open configuration").to_string(),
         autostart,
-        trs!("Beenden", "Quit"),
+        trs!("Beenden", "Quit").to_string(),
     ]
 }
 
@@ -592,7 +671,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(tray::icon(
             tray::TrayState::Unknown,
             tray::icon_size(tray_scale(app)),
-            crate::look::taskbar_color().1,
+            platform::taskbar_color().1,
         ))
         .tooltip(trs!("ManaTray – lädt …", "ManaTray – loading …"))
         .menu(&menu)
@@ -603,7 +682,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_panel(app, None, true),
             "refresh" => request_refresh(&app.state::<Arc<AppState>>()),
             "config" => open_config(),
-            // Windows has already toggled the checkmark on click.
+            // The system has already toggled the checkmark on click.
             "autostart" => {
                 let wanted = autostart.is_checked().unwrap_or(false);
                 if let Err(message) = apply_autostart(app, wanted) {
@@ -633,6 +712,34 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Linux only: if the desktop shows no tray icons, open the panel as a normal
+/// window. At login the desktop may still be starting, so ask a few times first.
+fn check_for_tray(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            if platform::has_tray() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || open_without_tray(&handle));
+    });
+}
+
+/// The panel becomes a normal window with a close button and stays open.
+fn open_without_tray(app: &AppHandle) {
+    app.state::<PanelState>()
+        .no_tray
+        .store(true, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window(PANEL) {
+        let _ = window.set_skip_taskbar(false);
+    }
+    let _ = app.emit("no-tray", ());
+    show_panel(app, None, true);
+}
+
 fn setup_panel(app: &AppHandle) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
@@ -642,25 +749,36 @@ fn setup_panel(app: &AppHandle) {
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_) => user_moved(&handle),
         WindowEvent::Resized(size) => user_resized(&handle, *size),
-        // Other display scale: Windows rescales the window (not the user), and the
+        // Other display scale: the system rescales the window (not the user), and the
         // tray icon needs another size.
         WindowEvent::ScaleFactorChanged { .. } => {
             handle.state::<PanelState>().expect_own_resize();
             update_tray(&handle, &handle.state::<Arc<AppState>>().snapshot());
         }
         // Light/dark mode changed: new colors for tray icon and open panel.
-        WindowEvent::ThemeChanged(_) => {
+        WindowEvent::ThemeChanged(theme) => {
+            platform::remember_theme(*theme);
             publish(&handle, &handle.state::<Arc<AppState>>().snapshot());
         }
         WindowEvent::Focused(false) => {
             let panel = handle.state::<PanelState>();
             *panel.blurred_at.lock().unwrap() = Some(Instant::now());
-            if !panel.keep_open() && !focus_only_moved_to_the_frame(&handle) {
+            if panel.keep_open() || focus_only_moved_to_the_frame(&handle) {
+                return;
+            }
+            if platform::mouse_button_down().is_some() {
                 hide_panel_after_blur(&handle);
+            } else {
+                hide_if_still_blurred(&handle);
             }
         }
         WindowEvent::CloseRequested { api, .. } => {
             // Do not close the window, just hide it – the app keeps running in the tray.
+            // (Without a tray icon nobody could open it again: then quit.)
+            if handle.state::<PanelState>().has_no_tray() {
+                handle.exit(0);
+                return;
+            }
             api.prevent_close();
             hide_panel_after_blur(&handle);
         }
@@ -671,6 +789,9 @@ fn setup_panel(app: &AppHandle) {
 /// The panel was moved. If initiated by the user (dragging the title bar), it
 /// becomes a widget: remember the position (save with a delay, not on every pixel).
 fn user_moved(app: &AppHandle) {
+    if !platform::can_place_windows() {
+        return; // Wayland: positions are unknown
+    }
     let panel = app.state::<PanelState>();
     let now = Instant::now();
     // Only while dragging the title bar (see `start_drag`, which also keeps the
@@ -688,16 +809,20 @@ fn user_moved(app: &AppHandle) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
     };
-    let Ok(position) = window.inner_position() else {
+    let Some(placement) = corner(&window) else {
         return;
     };
-    let placement = Placement {
-        x: position.x,
-        y: position.y,
-    };
-    let was_widget = panel.placement.lock().unwrap().replace(placement).is_some();
+    let before = panel.placement.lock().unwrap().replace(placement);
+    // Button state unknown (Linux): the drag lasts as long as the position changes.
+    // (Resizing also reports a "move", but with the same position.)
+    if platform::mouse_button_down().is_none()
+        && before != Some(placement)
+        && let Some(until) = panel.drag_until.lock().unwrap().as_mut()
+    {
+        *until = (*until).max(now + Duration::from_secs(1));
+    }
     panel.update(|stored| stored.position = Some(placement));
-    if !was_widget {
+    if before.is_none() {
         let _ = window.set_always_on_top(false);
         let _ = app.emit("panel-pinned", true);
     }
@@ -712,14 +837,15 @@ fn focus_only_moved_to_the_frame(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window(PANEL) else {
         return false;
     };
-    if !mouse_button_down() || !is_active_window(&window) {
+    let pressed = || platform::mouse_button_down() == Some(true);
+    if !pressed() || !platform::is_active_window(&window) {
         return false;
     }
     std::thread::spawn(move || {
-        while mouse_button_down() {
+        while pressed() {
             std::thread::sleep(Duration::from_millis(50));
         }
-        if is_active_window(&window) {
+        if platform::is_active_window(&window) {
             // Focus the web page itself: `window.set_focus()` does nothing while
             // the window is already active.
             let page: &tauri::Webview = window.as_ref();
@@ -729,24 +855,32 @@ fn focus_only_moved_to_the_frame(app: &AppHandle) -> bool {
     true
 }
 
-/// Is the panel the window the user is working with (foreground window)?
-#[cfg(windows)]
-fn is_active_window(window: &WebviewWindow) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    // SAFETY: plain query without pointers; the handles are only compared.
-    window
-        .hwnd()
-        .is_ok_and(|own| std::ptr::eq(own.0, unsafe { GetForegroundWindow() }))
-}
-
-#[cfg(not(windows))]
-fn is_active_window(_window: &WebviewWindow) -> bool {
-    false
+/// Where the mouse button is unknown (Linux), grabbing the window edge cannot be
+/// told apart from a click elsewhere. The focus returns quickly in that case, so
+/// wait a moment and only hide the panel if it is still in the background.
+fn hide_if_still_blurred(app: &AppHandle) {
+    let app = app.clone();
+    let now = |app: &AppHandle| app.state::<PanelState>().generation.load(Ordering::Relaxed);
+    let before = now(&app);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let handle = app.clone();
+        // On the main thread nothing can happen between checking and hiding.
+        let _ = app.run_on_main_thread(move || {
+            let focused = handle
+                .get_webview_window(PANEL)
+                .and_then(|w| w.is_focused().ok())
+                .unwrap_or(false);
+            if !focused && now(&handle) == before && !handle.state::<PanelState>().keep_open() {
+                hide_panel_after_blur(&handle);
+            }
+        });
+    });
 }
 
 /// The size changed. Only a size the *user* chose is remembered: they are
 /// dragging an edge (mouse button held), and the change is not our own
-/// `set_size`. Windows also reports sizes on monitor and scale changes.
+/// `set_size`. The system also reports sizes on monitor and scale changes.
 fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     let panel = app.state::<PanelState>();
     let now = Instant::now();
@@ -757,6 +891,10 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     let held = now + Duration::from_millis(500);
     let dragging = panel.drag_until.lock().unwrap().is_some_and(|t| t > held);
     if dragging || size.width == 0 || size.height == 0 {
+        return;
+    }
+    let same_size = panel.last_size.lock().unwrap().replace(size) == Some(size);
+    if cfg!(target_os = "linux") && same_size {
         return;
     }
     if panel
@@ -771,7 +909,7 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
         let mut last = panel.resized_at.lock().unwrap();
         // The final event can arrive just after the button was released.
         let continues = last.is_some_and(|t| now - t < Duration::from_millis(300));
-        if !continues && !mouse_button_down() {
+        if !continues && platform::mouse_button_down() == Some(false) {
             return;
         }
         *last = Some(now);
@@ -794,39 +932,53 @@ fn user_resized(app: &AppHandle, size: PhysicalSize<u32>) {
     });
     // Dragging the left or top edge also moves the corner of a widget.
     if panel.is_widget()
-        && let Ok(p) = window.inner_position()
+        && platform::can_place_windows()
+        && let Some(placement) = corner(&window)
     {
-        let placement = Placement { x: p.x, y: p.y };
         *panel.placement.lock().unwrap() = Some(placement);
         panel.update(|stored| stored.position = Some(placement));
     }
     save_soon(app);
 }
 
-/// Is a mouse button held down right now (the user is still dragging)?
-#[cfg(windows)]
-fn mouse_button_down() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
-    };
-    // The highest bit (negative value) means "currently pressed". Both buttons,
-    // because users with swapped mouse buttons drag with the right one.
-    // SAFETY: plain query without pointers.
-    unsafe { GetAsyncKeyState(VK_LBUTTON.into()) < 0 || GetAsyncKeyState(VK_RBUTTON.into()) < 0 }
+/// The panel's position in the unit used for saving. That is physical pixels, but
+/// on macOS logical points: there, "physical" positions of monitors with
+/// different scales overlap, so a saved position could mean two places.
+fn to_placement(position: PhysicalPosition<i32>, scale: f64) -> Placement {
+    if cfg!(target_os = "macos") {
+        let p = position.to_logical::<i32>(scale);
+        return Placement { x: p.x, y: p.y };
+    }
+    Placement {
+        x: position.x,
+        y: position.y,
+    }
 }
 
-#[cfg(not(windows))]
-fn mouse_button_down() -> bool {
-    false
+/// Top left corner of the visible panel, ready for saving.
+fn corner(window: &WebviewWindow) -> Option<Placement> {
+    let scale = window.scale_factor().ok()?;
+    Some(to_placement(window.inner_position().ok()?, scale))
 }
 
-/// Work areas of all connected monitors (physical pixels) with scale factors.
+/// Work areas of all connected monitors, in the unit of `to_placement`.
 fn monitor_areas(app: &AppHandle) -> Vec<Area> {
     app.available_monitors()
         .unwrap_or_default()
         .iter()
         .map(|m| {
             let a = m.work_area();
+            if cfg!(target_os = "macos") {
+                let position = a.position.to_logical::<i32>(m.scale_factor());
+                let size = a.size.to_logical::<i32>(m.scale_factor());
+                return Area {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                    scale: 1.0, // already logical
+                };
+            }
             Area {
                 x: a.position.x,
                 y: a.position.y,
@@ -854,49 +1006,81 @@ fn remember_press(app: &AppHandle) {
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
     let panel = app.state::<PanelState>();
+    // Linux only reports the release, so the press itself is included there.
+    let grace = if cfg!(target_os = "linux") { 600 } else { 300 };
     let recently = |at: &Mutex<Option<Instant>>| {
         at.lock()
             .unwrap()
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(grace))
     };
     let focused = app
         .get_webview_window(PANEL)
         .and_then(|w| w.is_focused().ok())
         .unwrap_or(false);
-    *panel.open_at_press.lock().unwrap() = if panel.is_widget() {
+    *panel.open_at_press.lock().unwrap() = Some(if panel.is_widget() {
         // Widget: if it has (or just had) focus, the click hides it. If it was
         // just sitting in the background, the click brings it to the front.
         // `focused` covers the case where the press arrives before the blur event.
         visible && (focused || recently(&panel.blurred_at))
     } else {
         visible || recently(&panel.hidden_at)
-    };
+    });
 }
 
 /// Mouse button released: if the panel was open on press, leave it closed;
 /// otherwise open it.
 fn toggle_panel(app: &AppHandle, click: PhysicalPosition<f64>) {
-    let was_open = std::mem::take(&mut *app.state::<PanelState>().open_at_press.lock().unwrap());
-    if was_open {
+    let panel = app.state::<PanelState>();
+    // Linux has no separate event for pressing the button. (Not on Windows: a
+    // double click ends with a release without a press, which must not close the
+    // panel that the first click has just opened.)
+    if cfg!(target_os = "linux") {
+        remember_press(app);
+        panel.generation.fetch_add(1, Ordering::Relaxed);
+    }
+    // Some Linux desktops do not say where the click was and send (0, 0).
+    let unknown = cfg!(target_os = "linux") && click.x == 0.0 && click.y == 0.0;
+    let click = (!unknown).then_some(click);
+    // `take` empties the Option, so the next click starts fresh.
+    let was_open = panel.open_at_press.lock().unwrap().take();
+    if was_open == Some(true) {
         if let Some(window) = app.get_webview_window(PANEL) {
             let _ = window.hide();
         }
     } else {
-        show_panel(app, Some(click), true);
+        show_panel(app, click, true);
     }
 }
 
 /// Shows the panel: as a widget at its saved spot, otherwise by the tray icon
-/// (using the click position) or bottom-right on the primary monitor.
+/// (using the click position) or in the corner of the primary monitor where the
+/// system has its tray icons.
 /// `activate`: grab focus (yes on click, no on automatic startup).
 fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: bool) {
     let Some(window) = app.get_webview_window(PANEL) else {
         return;
     };
     let panel = app.state::<PanelState>();
+    panel.generation.fetch_add(1, Ordering::Relaxed);
     // Our own `set_position` below must not count as a user drag.
     *panel.drag_until.lock().unwrap() = None;
     let wanted = panel.stored.lock().unwrap().current_size();
+
+    // Wayland: the desktop decides where the window appears.
+    if !platform::can_place_windows() {
+        if !window.is_visible().unwrap_or(false) {
+            let size = fit_to_primary_monitor(app, wanted);
+            panel.expect_own_resize();
+            let _ = window.set_size(LogicalSize::new(size.width, size.height));
+        }
+        let _ = window.set_always_on_top(!panel.keep_open());
+        apply_window_look(app, &window);
+        let _ = window.show();
+        if activate {
+            let _ = window.set_focus();
+        }
+        return;
+    }
 
     // Widget: show at the remembered position – provided the title bar lies on a
     // connected monitor.
@@ -925,7 +1109,7 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
             if !was_widget {
                 let _ = app.emit("panel-pinned", true);
             }
-            place(app, &window, PhysicalPosition::new(x, y), size);
+            place(app, &window, PhysicalPosition::new(x, y), m.scale, size);
             let _ = window.set_always_on_top(false);
             apply_window_look(app, &window);
             let _ = window.show();
@@ -942,9 +1126,9 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
             return; // automatic startup: stay quiet in the tray
         }
     }
-    let _ = window.set_always_on_top(true);
+    let _ = window.set_always_on_top(!panel.has_no_tray());
     let monitor = match click {
-        Some(p) => app.monitor_from_point(p.x, p.y).ok().flatten(),
+        Some(p) => monitor_at(app, p),
         None => None,
     }
     .or_else(|| app.primary_monitor().ok().flatten());
@@ -972,13 +1156,14 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
             // Taskbar at bottom (click in lower half): align panel to bottom, else top.
             Some(p) if p.y as i32 > (top + bottom) / 2 => (p.x as i32 - w / 2, bottom - h - margin),
             Some(p) => (p.x as i32 - w / 2, top + margin),
+            None if platform::PANEL_AT_TOP => (right - w - margin, top + margin),
             None => (right - w - margin, bottom - h - margin),
         };
         // `clamp(min, max)` panics if min > max. On a very small work area
         // that can happen, so ensure max is at least min.
         let x = x.clamp(left + margin, (right - w - margin).max(left + margin));
         let y = y.clamp(top + margin, (bottom - h - margin).max(top + margin));
-        place(app, &window, PhysicalPosition::new(x, y), size);
+        place(app, &window, PhysicalPosition::new(x, y), scale, size);
     }
     apply_window_look(app, &window);
     let _ = window.show();
@@ -987,18 +1172,66 @@ fn show_panel(app: &AppHandle, click: Option<PhysicalPosition<f64>>, activate: b
     }
 }
 
-/// Moves and resizes the panel. Order matters with different display scales:
+/// Monitor at a click position (physical pixels).
+fn monitor_at(app: &AppHandle, at: PhysicalPosition<f64>) -> Option<tauri::Monitor> {
+    if cfg!(windows) {
+        return app.monitor_from_point(at.x, at.y).ok().flatten();
+    }
+    // macOS: the mouse is still on the tray icon. `cursor_position` is scaled with
+    // the primary monitor, and `monitor_from_point` expects logical points.
+    if cfg!(target_os = "macos") {
+        let scale = app.primary_monitor().ok()??.scale_factor();
+        let at = app.cursor_position().ok()?.to_logical::<f64>(scale);
+        return app.monitor_from_point(at.x, at.y).ok().flatten();
+    }
+    // Linux: `monitor_from_point` expects logical points, although the click is
+    // physical. So compare with the physical areas of the monitors.
+    app.available_monitors().ok()?.into_iter().find(|m| {
+        let (x, y) = (f64::from(m.position().x), f64::from(m.position().y));
+        let (w, h) = (f64::from(m.size().width), f64::from(m.size().height));
+        (x..x + w).contains(&at.x) && (y..y + h).contains(&at.y)
+    })
+}
+
+/// Shrinks a size to the primary monitor (for Wayland, where the app does not
+/// know on which monitor the window will appear).
+fn fit_to_primary_monitor(app: &AppHandle, size: Size) -> Size {
+    let Some(monitor) = app.primary_monitor().ok().flatten() else {
+        return size;
+    };
+    let (area, scale) = (monitor.work_area().size, monitor.scale_factor());
+    size.fit_into(
+        f64::from(area.width) / scale - 24.0,
+        f64::from(area.height) / scale - 24.0,
+    )
+}
+
+/// Moves and resizes the panel to a monitor with this display `scale`. Order matters with different display scales:
 /// move first, so the logical size is converted with the *target* monitor's
-/// scale, then move again in case Windows shifted the window while rescaling it.
+/// scale, then move again in case the system shifted the window while rescaling it.
 ///
 /// `position` is the corner of the *visible* panel ("inner"). A resizable window
 /// has an invisible frame around it for grabbing the edges ("outer"), and
 /// `set_position` moves that one, so the difference is subtracted.
-fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32>, size: Size) {
+fn place(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    position: PhysicalPosition<i32>,
+    scale: f64,
+    size: Size,
+) {
     let panel = app.state::<PanelState>();
     // Our own move must not count as a user drag.
     *panel.drag_until.lock().unwrap() = None;
     panel.expect_own_resize();
+    // macOS thinks in logical points and would convert physical pixels with the
+    // scale of the monitor the panel is *currently* on, so convert them here.
+    if cfg!(target_os = "macos") {
+        // Size first: macOS keeps the *bottom* left corner when the size changes.
+        let _ = window.set_size(LogicalSize::new(size.width, size.height));
+        let _ = window.set_position(position.to_logical::<f64>(scale));
+        return;
+    }
     let _ = window.set_position(position);
     let _ = window.set_size(LogicalSize::new(size.width, size.height));
     let frame = match (window.inner_position(), window.outer_position()) {
@@ -1016,6 +1249,12 @@ fn place(app: &AppHandle, window: &WebviewWindow, position: PhysicalPosition<i32
 /// edge next to the taskbar.
 fn resize_for_view(app: &AppHandle, window: &WebviewWindow) {
     let panel = app.state::<PanelState>();
+    if !platform::can_place_windows() {
+        let size = fit_to_primary_monitor(app, panel.stored.lock().unwrap().current_size());
+        panel.expect_own_resize();
+        let _ = window.set_size(LogicalSize::new(size.width, size.height));
+        return;
+    }
     let (Ok(position), Ok(old), Ok(Some(monitor))) = (
         window.inner_position(),
         window.inner_size(),
@@ -1046,69 +1285,61 @@ fn resize_for_view(app: &AppHandle, window: &WebviewWindow) {
     };
     let x = x.clamp(left, (right - w).max(left));
     let y = y.clamp(top, (bottom - h).max(top));
-    place(app, window, PhysicalPosition::new(x, y), size);
+    place(app, window, PhysicalPosition::new(x, y), scale, size);
     if panel.is_widget() {
-        let placement = Placement { x, y };
+        let placement = to_placement(PhysicalPosition::new(x, y), scale);
         *panel.placement.lock().unwrap() = Some(placement);
         panel.update(|stored| stored.position = Some(placement));
         save_soon(app);
     }
 }
 
-/// Translucent background like Windows 11 flyouts (Acrylic), but only when
-/// "Transparency effects" is enabled in Windows. Checked on every open so a
-/// changed Windows setting takes effect without restarting.
+/// Translucent background (Acrylic on Windows 11, "popover" on macOS), but only
+/// when the system settings allow transparency. Checked on every open so a changed
+/// setting takes effect without restarting.
 fn apply_window_look(app: &AppHandle, window: &WebviewWindow) {
-    use tauri::window::{Effect, EffectsBuilder};
+    use tauri::window::EffectsBuilder;
 
     let state = app.state::<Arc<AppState>>();
-    let wanted = crate::look::transparency_enabled();
-    if wanted == state.translucent.load(std::sync::atomic::Ordering::Relaxed) {
+    let wanted = platform::wants_translucency();
+    if wanted == state.translucent.load(Ordering::Relaxed) {
         // Effect unchanged; still emit a fresh snapshot to the panel so an accent
-        // color changed in Windows applies immediately on open (panel only,
+        // color changed in the system applies immediately on open (panel only,
         // tray icon stays untouched).
         let _ = app.emit("snapshot", state.snapshot());
         return;
     }
     let result = if wanted {
-        window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+        let mut effects = EffectsBuilder::new().effect(platform::TRANSLUCENT_EFFECT);
+        // macOS does not round borderless windows itself (same radius as style.css).
+        if cfg!(target_os = "macos") {
+            effects = effects
+                .radius(10.0)
+                .state(tauri::window::EffectState::Active);
+        }
+        window.set_effects(effects.build())
     } else {
         window.set_effects(None)
     };
-    // If the effect fails (older Windows version), the panel stays opaque.
+    // If the effect fails (older system), the panel stays opaque.
     let translucent = wanted && result.is_ok();
-    state
-        .translucent
-        .store(translucent, std::sync::atomic::Ordering::Relaxed);
+    state.translucent.store(translucent, Ordering::Relaxed);
     publish(app, &state.snapshot());
 }
 
-/// "Start with Windows": the value "ManaTray" under HKCU\...\Run. `CurrentUser`
-/// also when ManaTray runs as administrator – otherwise the entry would apply to
-/// all users, and the uninstaller would not find it.
-fn autostart_entry() -> Option<auto_launch::AutoLaunch> {
-    let exe = std::env::current_exe().ok()?;
-    auto_launch::AutoLaunchBuilder::new()
-        .set_app_name("ManaTray")
-        .set_app_path(&exe.display().to_string())
-        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
-        .build()
-        .ok()
-}
-
-/// Is "Start with Windows" on? Also `false` if the user turned ManaTray off
-/// under Windows Settings → Apps → Startup.
+/// Is autostart on? Also `false` if the user turned ManaTray off in the system
+/// settings (on Windows: Apps → Startup).
 fn autostart_enabled() -> bool {
-    autostart_entry().is_some_and(|entry| entry.is_enabled().unwrap_or(false))
+    platform::autostart_entry().is_some_and(|entry| entry.is_enabled().unwrap_or(false))
 }
 
-/// Turns "Start with Windows" on or off and updates tray menu and panel to the
+/// Turns autostart on or off and updates tray menu and panel to the
 /// state that is *actually* in effect afterward.
 fn apply_autostart(app: &AppHandle, wanted: bool) -> Result<(), String> {
     let mut enabled = autostart_enabled();
     if !cfg!(debug_assertions)
         && enabled != wanted
-        && let Some(entry) = autostart_entry()
+        && let Some(entry) = platform::autostart_entry()
     {
         // The result is checked by reading back, so the error itself adds nothing.
         let _ = if wanted {
@@ -1123,27 +1354,13 @@ fn apply_autostart(app: &AppHandle, wanted: bool) -> Result<(), String> {
     if enabled == wanted {
         Ok(())
     } else {
-        Err(tr!(
-            "Autostart ließ sich nicht ändern – bitte in den Windows-Einstellungen unter Apps → Autostart prüfen",
-            "Could not change autostart – please check Windows Settings under Apps → Startup"
-        ))
+        Err(platform::autostart_error().to_string())
     }
 }
 
 fn open_config() {
-    let path = config::config_path();
-    // Open Notepad without waiting for it to close. Full path from the Windows
-    // folder, so no other "notepad.exe" (e.g. in the working directory) can start.
-    let notepad = std::env::var_os("SystemRoot")
-        .map(|root| {
-            std::path::PathBuf::from(root)
-                .join("System32")
-                .join("notepad.exe")
-        })
-        .filter(|p| crate::login::is_local_exe(p));
-    if let Some(notepad) = notepad {
-        let _ = std::process::Command::new(notepad).arg(path).spawn();
-    }
+    // Nowhere to show an error in a menu; the path is also shown in the panel.
+    let _ = platform::open_in_editor(&config::config_path());
 }
 
 /// Background task: refreshes immediately, then at the configured interval
@@ -1193,9 +1410,9 @@ fn tray_scale(app: &AppHandle) -> f64 {
         .tray_by_id(TRAY_ID)
         .and_then(|icon| icon.rect().ok().flatten())
         .and_then(|rect| {
-            // Windows reports physical pixels, so the scale passed here is not used.
+            // The position is already physical, so the scale passed here is not used.
             let at = rect.position.to_physical::<f64>(1.0);
-            app.monitor_from_point(at.x, at.y).ok().flatten()
+            monitor_at(app, at)
         });
     icon_monitor
         .or_else(|| app.primary_monitor().ok().flatten())

@@ -1,24 +1,47 @@
-# Checks every push to main and every pull request: formatting, Clippy, tests (Windows).
+# Checks pushes to main and pull requests. A manual run or a push to a branch
+# "test/..." also builds macOS and Linux packages to try out.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "test/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # 'true' or 'false' as text, checked by the steps below.
+  BUNDLES: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/test/') }}
+
 jobs:
   check:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS on Intel: the runners with Apple chips (macos-latest) are often
+        # fully booked. The packages contain both processor types anyway.
+        os: [windows-latest, ubuntu-22.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config curl wget file \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libssl-dev \
+            librsvg2-dev libxdo-dev patchelf rpm
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
 
       - name: Formatting
+        if: runner.os == 'Windows'
         run: cargo fmt --check
 
       - name: Clippy
@@ -26,3 +49,41 @@ jobs:
 
       - name: Tests
         run: cargo test
+
+      # Build on demand while the runner still has the dependencies installed.
+      - name: Install macOS targets
+        if: env.BUNDLES == 'true' && runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install Tauri CLI
+        if: env.BUNDLES == 'true' && runner.os != 'Windows'
+        run: cargo install tauri-cli --version "=2.13.1" --locked
+
+      - name: Build bundles
+        if: env.BUNDLES == 'true' && runner.os != 'Windows'
+        run: bash tools/build-release.sh artifacts
+
+      # Two starts on Linux: with a D-Bus session and without one.
+      - name: Start the app (Linux)
+        if: env.BUNDLES == 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb imagemagick dbus
+          export XDG_SESSION_TYPE=x11
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            bash tools/smoke-test.sh target/release/manatray artifacts/panel-linux.png
+          env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/nonexistent \
+            xvfb-run -a -s "-screen 0 1280x800x24" \
+            bash tools/smoke-test.sh target/release/manatray artifacts/panel-linux-no-dbus.png
+
+      - name: Start the app (macOS)
+        if: env.BUNDLES == 'true' && runner.os == 'macOS'
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/ManaTray.app
+          bash tools/smoke-test.sh "$app/Contents/MacOS/manatray" artifacts/panel-macos.png
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && env.BUNDLES == 'true' && runner.os != 'Windows' }}
+        with:
+          name: test-${{ runner.os }}
+          path: artifacts/
+          if-no-files-found: error

@@ -256,7 +256,7 @@ mod tests {
 
     fn program(version: u64) -> Installed {
         Installed {
-            path: PathBuf::from("tool.exe"),
+            path: PathBuf::from(crate::platform::exe_name("tool")),
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(version)),
         }
     }
@@ -345,7 +345,7 @@ mod tests {
     fn file_without_time_is_never_trusted() {
         let (b, now) = (Breaker::default(), Instant::now());
         let p = Installed {
-            path: PathBuf::from("tool.exe"),
+            path: PathBuf::from(crate::platform::exe_name("tool")),
             modified: None,
         };
         answered(&b, &p);

@@ -1,7 +1,8 @@
-//! Configuration loaded from `%APPDATA%\ManaTray\config.toml`.
+//! Configuration loaded from `config.toml` in the settings folder
+//! (`%APPDATA%\ManaTray`, `~/Library/Application Support/ManaTray`, `~/.config/ManaTray`).
 //!
 //! If the file is missing, it is created with default values (and comments)
-//! in the Windows display language.
+//! in the display language of the system.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Language: "auto" (follow Windows), "de", or "en". Omitted = "auto".
+    /// Language: "auto" (follow the system), "de", or "en". Omitted = "auto".
     pub language: Option<String>,
     /// Refresh interval in minutes.
     pub refresh_minutes: u64,
@@ -58,7 +59,7 @@ pub struct ChatGptAccount {
     /// Disable an individual card (`enabled = false`). Omitted = enabled.
     pub enabled: Option<bool>,
     /// Codex directory for this login (like `CODEX_HOME`). Empty = default
-    /// (`%USERPROFILE%\.codex`).
+    /// (`~/.codex`).
     pub codex_home: Option<std::path::PathBuf>,
     /// Workspace whose quota this card displays. Empty = the workspace
     /// this login was created with. Run `manatray --list-chatgpt-workspaces`
@@ -107,7 +108,7 @@ impl Config {
 const DEFAULT_CONFIG_DE: &str = r#"# ManaTray – Konfiguration
 # Änderungen werden beim nächsten Start übernommen.
 
-# Sprache: "auto" (wie Windows), "de" oder "en" (auch im Panel umschaltbar)
+# Sprache: "auto" (wie das System), "de" oder "en" (auch im Panel umschaltbar)
 language = "auto"
 
 # Abfrage-Intervall in Minuten (mindestens 1)
@@ -188,7 +189,7 @@ enabled = true
 #
 # [[providers.chatgpt.accounts]]
 # name = "Firma A"
-# codex_home = 'C:\Users\NAME\.codex-arbeit'
+# codex_home = '.codex-arbeit'  # Ordner im Benutzerverzeichnis
 # workspace_id = "00000000-0000-0000-0000-000000000000"
 "#;
 
@@ -276,7 +277,7 @@ enabled = true
 #
 # [[providers.chatgpt.accounts]]
 # name = "Company A"
-# codex_home = 'C:\Users\NAME\.codex-work'
+# codex_home = '.codex-work'  # folder in your home directory
 # workspace_id = "00000000-0000-0000-0000-000000000000"
 "#;
 
@@ -289,7 +290,7 @@ pub fn config_path() -> PathBuf {
     {
         return PathBuf::from(dir).join("config.toml");
     }
-    // On Windows, `dirs::config_dir()` returns %APPDATA% (Roaming).
+    // `dirs::config_dir()` returns the usual folder of the system, on Windows %APPDATA%.
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ManaTray")
@@ -328,7 +329,7 @@ fn try_load() -> Result<Config> {
             std::fs::create_dir_all(dir)
                 .with_context(|| tr!("Ordner {} anlegen", "create folder {}", dir.display()))?;
         }
-        // Create the file with comments in the Windows display language.
+        // Create the file with comments in the display language of the system.
         let template = match crate::i18n::system() {
             crate::i18n::Lang::De => DEFAULT_CONFIG_DE,
             crate::i18n::Lang::En => DEFAULT_CONFIG_EN,

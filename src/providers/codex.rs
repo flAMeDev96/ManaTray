@@ -1,7 +1,7 @@
 //! ChatGPT subscription (Plus/Pro/Business) via Codex CLI login.
 //!
 //! Same source as CodexBar (docs/codex.md): `GET https://chatgpt.com/backend-api/wham/usage`
-//! using the OAuth token from `auth.json` in the Codex folder (`%USERPROFILE%\.codex`,
+//! using the OAuth token from `auth.json` in the Codex folder (`~/.codex`,
 //! `$CODEX_HOME`, or configured per card). Unofficial, may change.
 //! Read-only, consumes no quota.
 //!
@@ -27,6 +27,7 @@ use serde::Deserialize;
 use super::{NotConfigured, Provider, http_client, read_json_limited};
 use crate::config::Config;
 use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
+use crate::platform;
 use crate::secrets::is_header_safe;
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -41,7 +42,7 @@ pub struct Codex {
     /// `auth.json` of this login (`None` if the home directory cannot be found).
     auth_path: Option<PathBuf>,
     /// Effective Codex directory if not the default (from config or
-    /// `$env:CODEX_HOME`). Used for hints and launching the CLI.
+    /// `$CODEX_HOME`). Used for hints and launching the CLI.
     codex_home: Option<PathBuf>,
     /// Whether the directory was explicitly set in config. If so, a missing login
     /// is shown as an error ("sign in here") instead of silently hiding the card.
@@ -112,15 +113,15 @@ impl Codex {
         workspace_id: Option<String>,
     ) -> Codex {
         let explicit_home = configured_home.is_some();
-        // When unset, match Codex CLI: `$env:CODEX_HOME`, otherwise `~\.codex`.
+        // When unset, match Codex CLI: `$CODEX_HOME`, otherwise `~/.codex`.
         let codex_home = configured_home.map(resolve_home).or_else(env_codex_home);
         // Never read login files over the network (UNC paths, mapped network
         // drives): `auth_path` stays `None` and the card shows an error.
-        let auth_path = match &codex_home {
-            Some(home) if crate::login::is_local_path(home) => Some(home.join("auth.json")),
-            Some(_) => None,
-            None => dirs::home_dir().map(|h| h.join(".codex").join("auth.json")),
-        };
+        let auth_path = codex_home
+            .clone()
+            .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+            .filter(|home| platform::is_local_path(home))
+            .map(|home| home.join("auth.json"));
         Codex {
             http,
             id,
@@ -135,17 +136,13 @@ impl Codex {
     /// Command to sign in again, matching this card's Codex directory.
     fn login_hint(&self) -> String {
         match &self.codex_home {
-            // Inside PowerShell single-quoted strings, `'` is escaped as `''`.
-            Some(home) => format!(
-                "$env:CODEX_HOME='{}'; codex login",
-                home.display().to_string().replace('\'', "''")
-            ),
+            Some(home) => platform::codex_login_hint(home),
             None => "codex login".to_string(),
         }
     }
 }
 
-/// `$env:CODEX_HOME`, if set and non-empty.
+/// `$CODEX_HOME`, if set and non-empty.
 fn env_codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .filter(|dir| !dir.is_empty())
@@ -222,27 +219,32 @@ impl Provider for Codex {
         use crate::login::{LoginCommand, files_in_subdirs, find_program, not_installed};
         // Same rule as for reading: no login into a folder on a network drive
         // (ManaTray would refuse to read the result anyway).
-        if self.auth_path.is_none() && self.codex_home.is_some() {
+        // Checked again here: the folder may have become a network drive since the start.
+        let local = |path: &PathBuf| platform::is_local_path(path);
+        if !self.auth_path.as_ref().is_some_and(local) {
             return Some(Err(anyhow::anyhow!(tr!(
-                "Codex-Ordner liegt auf einem Netzlaufwerk – bitte einen lokalen Ordner verwenden",
-                "Codex folder is on a network drive – please use a local folder"
+                "Codex-Ordner nicht gefunden oder auf einem Netzlaufwerk – bitte einen lokalen Ordner verwenden",
+                "Codex folder not found or on a network drive – please use a local folder"
             ))));
         }
-        // Where Codex CLI can live: $CODEX_BIN, PATH, WinGet packages folder.
+        // Prefer CODEX_BIN, then WinGet, before the usual program folders and PATH.
         let mut extra: Vec<PathBuf> = std::env::var_os("CODEX_BIN")
             .map(PathBuf::from)
             .into_iter()
             .collect();
-        if let Some(packages) = crate::login::winget_packages() {
-            extra.extend(files_in_subdirs(
-                &packages,
-                "OpenAI.Codex_",
-                "codex-x86_64-pc-windows-msvc.exe",
-            ));
-            extra.extend(files_in_subdirs(&packages, "OpenAI.Codex_", "codex.exe"));
+        if let Some(packages) = crate::login::winget_packages()
+            && platform::is_local_path(&packages)
+        {
+            for name in ["codex-x86_64-pc-windows-msvc", "codex"] {
+                extra.extend(files_in_subdirs(
+                    &packages,
+                    "OpenAI.Codex_",
+                    &platform::exe_name(name),
+                ));
+            }
         }
         Some(
-            find_program("codex.exe", &extra)
+            find_program("codex", &extra)
                 .map(|program| LoginCommand {
                     program,
                     args: vec!["login"],
@@ -264,7 +266,11 @@ impl Provider for Codex {
         }
         // `as_ref()` borrows the path instead of moving it out of `self`;
         // `?` returns `None` from the function if the Option is `None`.
-        Some(self.auth_path.as_ref()?.exists())
+        let path = self.auth_path.as_ref()?;
+        if !platform::is_local_path(path) {
+            return None;
+        }
+        Some(path.exists())
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
@@ -413,20 +419,53 @@ struct Tokens {
     account_id: Option<String>,
 }
 
-/// Reads the login file. `hint` is the matching re-login command;
-/// `explicit_home`: folder came from config (so "missing" is an error).
+/// Serde ignores other settings. Never show TOML errors, which can quote secrets.
+fn missing_login(config: &str, hint: &str, explicit_home: bool) -> anyhow::Error {
+    #[derive(Deserialize)]
+    struct CodexConfig {
+        cli_auth_credentials_store: Option<String>,
+    }
+
+    let store = toml::from_str::<CodexConfig>(config)
+        .ok()
+        .and_then(|cfg| cfg.cli_auth_credentials_store);
+    if matches!(store.as_deref(), Some("keyring" | "auto")) {
+        return anyhow::anyhow!(tr!(
+            "ManaTray benötigt `cli_auth_credentials_store = \"file\"` in der config.toml dieses Codex-Ordners. Danach mit `{hint}` neu anmelden.",
+            "ManaTray needs `cli_auth_credentials_store = \"file\"` in this Codex folder's config.toml. Then sign in again with `{hint}`."
+        ));
+    }
+    if explicit_home {
+        return anyhow::anyhow!(tr!(
+            "keine Codex-Anmeldung in diesem Ordner – `{hint}` ausführen",
+            "No Codex login in this folder – run `{hint}`"
+        ));
+    }
+    NotConfigured(trs!(
+        "nicht angemeldet (keine Codex-Anmeldung)",
+        "Not signed in (no Codex login)"
+    ))
+    .into()
+}
+
+/// Check the file itself too. A link can point outside the local folder.
 fn read_tokens(path: &Path, hint: &str, explicit_home: bool) -> Result<Tokens> {
+    if !platform::is_local_path(path) {
+        bail!(tr!(
+            "Codex-Anmeldung nicht lokal verfügbar",
+            "Codex login is not available locally"
+        ));
+    }
     let text = std::fs::read_to_string(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound if explicit_home => {
-            anyhow::anyhow!(tr!(
-                "keine Codex-Anmeldung in diesem Ordner – `{hint}` ausführen",
-                "No Codex login in this folder – run `{hint}`"
-            ))
+        std::io::ErrorKind::NotFound => {
+            let config = path.with_file_name("config.toml");
+            let text = if platform::is_local_path(&config) {
+                std::fs::read_to_string(config).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            missing_login(&text, hint, explicit_home)
         }
-        std::io::ErrorKind::NotFound => anyhow::Error::from(NotConfigured(trs!(
-            "nicht angemeldet (keine Codex-Anmeldung)",
-            "Not signed in (no Codex login)"
-        ))),
         kind => anyhow::anyhow!(tr!(
             "auth.json nicht lesbar ({kind})",
             "Cannot read auth.json ({kind})"
@@ -487,15 +526,14 @@ pub struct LoginWorkspaces {
 
 /// Fetches workspaces for each configured login (once per Codex directory).
 pub async fn list_workspaces(config: &Config) -> Vec<LoginWorkspaces> {
-    // Windows paths are case-insensitive, so compare in lowercase.
-    let key = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().to_lowercase());
     let mut seen = Vec::new();
     let mut out = Vec::new();
     for card in Codex::from_config(config) {
-        if seen.contains(&key(&card.auth_path)) {
+        let key = card.auth_path.as_deref().map(platform::path_key);
+        if seen.contains(&key) {
             continue; // multiple cards, same login
         }
-        seen.push(key(&card.auth_path));
+        seen.push(key);
         let result = workspaces_of(&card).await;
         out.push(LoginWorkspaces {
             codex_home: card.codex_home.clone(),
@@ -850,8 +888,46 @@ mod tests {
     }
 
     #[test]
+    fn missing_login_explains_non_file_storage() {
+        for store in ["keyring", "auto"] {
+            let config = format!("cli_auth_credentials_store = '{store}'\nother = 'secret'");
+            for explicit in [false, true] {
+                let err = missing_login(&config, "custom codex login", explicit);
+                assert!(!err.is::<NotConfigured>());
+                let message = format!("{err:#}");
+                assert!(message.contains(r#"cli_auth_credentials_store = "file""#));
+                assert!(message.contains("custom codex login"));
+                assert!(!message.contains("secret"));
+            }
+        }
+    }
+
+    #[test]
+    fn missing_login_ignores_unrelated_or_invalid_settings() {
+        for config in [
+            "",
+            "cli_auth_credentials_store = 'file'",
+            "# cli_auth_credentials_store = 'keyring'",
+            "[profile]\ncli_auth_credentials_store = 'auto'",
+            "cli_auth_credentials_store = 'secret",
+            "cli_auth_credentials_store = 42",
+        ] {
+            let err = missing_login(config, "codex login", false);
+            assert!(err.is::<NotConfigured>());
+            assert!(!format!("{err:#}").contains("secret"));
+        }
+        // Explicit cards keep the sign-in hint even without a config file.
+        let err = missing_login("", "custom codex login", true);
+        assert!(err.to_string().contains("custom codex login"));
+    }
+
+    #[test]
     fn explicit_home_and_empty_values() {
-        let cfg: Config = toml::from_str(
+        #[cfg(windows)]
+        let home = r"C:\\Users\\O'Brien\\.codex-x";
+        #[cfg(unix)]
+        let home = "/home/O'Brien/.codex-x";
+        let cfg: Config = toml::from_str(&format!(
             r#"
             [[providers.chatgpt.accounts]]
             name = "   "
@@ -864,9 +940,9 @@ mod tests {
 
             [[providers.chatgpt.accounts]]
             name = "O'Brien"
-            codex_home = "C:\\Users\\O'Brien\\.codex-x"
-            "#,
-        )
+            codex_home = "{home}"
+            "#
+        ))
         .unwrap();
         let cards = Codex::from_config(&cfg);
         // "Aus" is disabled; the other two remain.
@@ -875,10 +951,13 @@ mod tests {
         assert_eq!(cards[0].display_name(), "ChatGPT · Konto");
         assert!(!cards[0].explicit_home);
         assert!(cards[0].workspace_id.is_none());
-        // Configured folder: card always visible, hint uses PowerShell escaping.
+        // Configured folder: card always visible, escape apostrophes for the shell.
         assert!(cards[1].explicit_home);
         assert_eq!(cards[1].configured_locally(), Some(true));
+        #[cfg(windows)]
         assert!(cards[1].login_hint().contains("O''Brien"));
+        #[cfg(unix)]
+        assert!(cards[1].login_hint().contains(r"O'\''Brien"));
     }
 
     #[test]
@@ -922,15 +1001,19 @@ mod tests {
 
     #[test]
     fn from_config_builds_one_card_per_account() {
-        let cfg: Config = toml::from_str(
+        #[cfg(windows)]
+        let home = r"C:\x\.codex-arbeit";
+        #[cfg(unix)]
+        let home = "/home/x/.codex-arbeit";
+        let cfg: Config = toml::from_str(&format!(
             r#"
             [[providers.chatgpt.accounts]]
             name = "Privat"
             [[providers.chatgpt.accounts]]
             name = "Firma A"
-            codex_home = 'C:\x\.codex-arbeit'
-            "#,
-        )
+            codex_home = '{home}'
+            "#
+        ))
         .unwrap();
         let cards = Codex::from_config(&cfg);
         assert_eq!(cards.len(), 2);

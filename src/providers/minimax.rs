@@ -48,7 +48,7 @@ const STATUS_ACTIVE: i64 = 1;
 const STATUS_EXHAUSTED: i64 = 2;
 const STATUS_NO_LIMIT: i64 = 3;
 
-/// M Plan key entered in the sign-in menu (Credential Manager).
+/// M Plan key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "minimax-api-key",
     validate: validate_key,

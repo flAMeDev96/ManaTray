@@ -32,7 +32,7 @@ use crate::secrets::Secret;
 const HOST: &str = "api.elevenlabs.io";
 const SUBSCRIPTION_URL: &str = "https://api.elevenlabs.io/v1/user/subscription";
 
-/// API key entered in the sign-in menu (Credential Manager).
+/// API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "elevenlabs-api-key",
     validate: validate_key,

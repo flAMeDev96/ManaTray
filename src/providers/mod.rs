@@ -131,7 +131,7 @@ pub trait Provider: Send + Sync {
     fn enabled_by_default(&self) -> bool {
         true
     }
-    /// Fast local pre-check without network (file present? token stored?) so
+    /// Fast local pre-check without network or interactive login prompts so
     /// unconfigured providers do not briefly flash on startup.
     /// `None` = cannot be determined locally; the first fetch decides.
     fn configured_locally(&self) -> Option<bool> {

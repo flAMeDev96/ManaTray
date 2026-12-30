@@ -60,7 +60,7 @@ impl Provider for OpenCode {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Credential Manager and files block briefly: run on their own thread.
+        // Key store and file access can block: run on their own thread.
         let Some((key, source)) = tokio::task::spawn_blocking(find_key).await?? else {
             return Err(NotConfigured(trs!(
                 "nicht angemeldet (kein API-Key eingetragen)",
@@ -106,7 +106,7 @@ fn cli_key() -> Option<String> {
         .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("share")))?;
     let path = data.join("opencode").join("auth.json");
     // Never read credentials over the network.
-    if !crate::login::is_local_path(&path) {
+    if !crate::platform::is_local_path(&path) {
         return None;
     }
     key_from_auth_file(&std::fs::read_to_string(path).ok()?)

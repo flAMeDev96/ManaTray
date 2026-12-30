@@ -48,7 +48,7 @@ const HOST: &str = "api.github.com";
 const USER_URL: &str = "https://api.github.com/user";
 const API_VERSION: &str = "2026-03-10";
 
-/// The GitHub token entered in the sign-in menu (Credential Manager).
+/// The GitHub token entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "github-copilot-token",
     validate: validate_token,

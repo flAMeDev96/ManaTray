@@ -7,7 +7,7 @@
 //!   spot, even on another monitor, and reappears there on the next launch.
 //!   The pin button in the panel switches back to flyout mode.
 //!
-//! Saved in `%APPDATA%\ManaTray\panel.json`: the position in physical screen
+//! Saved in `panel.json` next to `config.toml`: the position in physical screen
 //! coordinates (real pixels across the combined virtual screen of all monitors)
 //! and the size in logical pixels (independent of the display scale), separately
 //! for the normal and the compact view.
@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// Top-left corner of the visible panel in physical pixels (without the
+/// Top-left corner of the visible panel in physical pixels (macOS: logical points,
+/// see `to_placement` in app.rs; without the
 /// invisible frame Windows adds for resizing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {

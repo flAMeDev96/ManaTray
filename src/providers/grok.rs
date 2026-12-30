@@ -37,7 +37,11 @@ impl Default for Grok {
 /// The official installer (x.ai/cli/install.ps1) uses `~/.grok/bin`.
 fn locations() -> Vec<PathBuf> {
     dirs::home_dir()
-        .map(|home| home.join(".grok").join("bin").join("grok.exe"))
+        .map(|home| {
+            home.join(".grok")
+                .join("bin")
+                .join(crate::platform::exe_name("grok"))
+        })
         .into_iter()
         .collect()
 }

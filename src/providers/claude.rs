@@ -1,10 +1,10 @@
 //! Claude subscription (claude.ai): 5-hour window and weekly limits.
 //!
 //! Two methods, tried in this order:
-//! 1. OAuth: token from Claude Code login (`~/.claude/.credentials.json`),
+//! 1. OAuth: token from Claude Code login (credentials file or macOS Keychain),
 //!    `GET https://api.anthropic.com/api/oauth/usage`.
 //! 2. Web: `sessionKey` cookie from claude.ai (entered once in the panel, stored in
-//!    Windows Credential Manager), `GET https://claude.ai/api/organizations/{org}/usage`.
+//!    the system key store), `GET https://claude.ai/api/organizations/{org}/usage`.
 //!
 //! Security: token and cookie are read-only, never logged, and only sent to their
 //! respective host. Error messages never include them.
@@ -19,12 +19,13 @@ use serde::Deserialize;
 use super::common::{format_money, lenient};
 use super::{NotConfigured, Provider, http_client, read_json_limited};
 use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
+use crate::platform;
 use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const WEB_BASE: &str = "https://claude.ai/api";
 
-/// Manually entered sessionKey (Credential Manager).
+/// Manually entered sessionKey (key store).
 /// `static` (instead of `const`): a single fixed instance in memory to which
 /// `providers::secret_for` returns a `&'static` reference.
 pub static SECRET: Secret = Secret {
@@ -60,13 +61,17 @@ impl Provider for Claude {
     }
 
     fn login_command(&self) -> Option<Result<crate::login::LoginCommand>> {
-        // Claude Code installs into `%USERPROFILE%\.local\bin`, which is often not on PATH.
+        // Claude Code installs into `~/.local/bin`, which is often not on PATH.
         let extra: Vec<_> = dirs::home_dir()
-            .map(|h| h.join(".local").join("bin").join("claude.exe"))
+            .map(|h| {
+                h.join(".local")
+                    .join("bin")
+                    .join(platform::exe_name("claude"))
+            })
             .into_iter()
             .collect();
         Some(
-            crate::login::find_program("claude.exe", &extra)
+            crate::login::find_program("claude", &extra)
                 .map(|program| crate::login::LoginCommand {
                     program,
                     args: vec!["auth", "login"],
@@ -77,15 +82,20 @@ impl Provider for Claude {
     }
 
     fn configured_locally(&self) -> Option<bool> {
-        let login_file = claude_config_dir()?.join(".credentials.json").exists();
-        let session_key = matches!(SECRET.load(), Ok(Some(_)));
-        Some(login_file || session_key)
+        if claude_credentials_path()?.exists() {
+            return Some(true);
+        }
+        Some(matches!(SECRET.load(), Ok(Some(_))))
+    }
+
+    fn signed_in(&self) {
+        platform::retry_claude_keychain();
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
         // Try OAuth first. Keep its error for context in case the web fallback
         // also fails.
-        // File and Credential Manager access blocks: run on its own thread (see codex.rs).
+        // File and key store access can block: run on its own thread (see codex.rs).
         let oauth_error = match tokio::task::spawn_blocking(read_oauth_credentials).await? {
             Ok(creds) => match self.fetch_oauth(&creds).await {
                 Ok(usage) => return Ok(usage),
@@ -162,38 +172,56 @@ struct OAuthCredentials {
 /// A set but unusable value (relative or network path) gives `None` instead of
 /// silently falling back to the default folder, which may hold another account.
 /// The token file is never read over SMB.
-fn claude_config_dir() -> Option<std::path::PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        Some(dir) => {
-            Some(std::path::PathBuf::from(dir)).filter(|dir| crate::login::is_local_path(dir))
-        }
-        None => dirs::home_dir().map(|home| home.join(".claude")),
+fn claude_credentials_path() -> Option<std::path::PathBuf> {
+    let dir = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => dirs::home_dir()?.join(".claude"),
+    };
+    if !platform::is_local_path(&dir) {
+        return None;
     }
+    let path = dir.join(".credentials.json");
+    platform::is_local_path(&path).then_some(path)
 }
 
 fn read_oauth_credentials() -> Result<OAuthCredentials> {
-    let path = claude_config_dir()
-        .with_context(|| {
-            tr!(
-                "Claude-Code-Ordner nicht gefunden oder auf einem Netzlaufwerk",
-                "Claude Code folder not found or on a network drive"
-            )
-        })?
-        .join(".credentials.json");
-    // Missing file / no login entry: never signed in -> `NotConfigured`.
-    // Entry present but expired (see below) -> `NeedsLogin`.
-    // Only "file not found" means "not configured". Other I/O errors (e.g. Claude Code
-    // rewriting the file right now) are transient and must not hide the card.
-    let text = std::fs::read_to_string(&path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => anyhow::Error::from(NotConfigured(trs!(
+    let path = claude_credentials_path().with_context(|| {
+        tr!(
+            "Claude-Code-Ordner nicht gefunden oder auf einem Netzlaufwerk",
+            "Claude Code folder not found or on a network drive"
+        )
+    })?;
+    oauth_credentials(
+        std::fs::read_to_string(path),
+        platform::claude_keychain_login,
+    )
+}
+
+/// `FnOnce` lets us defer the Keychain lookup until we know the file is missing.
+fn oauth_credentials(
+    file: std::io::Result<String>,
+    keychain: impl FnOnce() -> Result<Option<String>>,
+) -> Result<OAuthCredentials> {
+    let no_login = || {
+        NotConfigured(trs!(
             "nicht angemeldet (keine Claude-Code-Anmeldung)",
             "Not signed in (no Claude Code login)"
-        ))),
-        kind => anyhow::anyhow!(tr!(
-            ".credentials.json nicht lesbar ({kind})",
-            ".credentials.json not readable ({kind})"
-        )),
-    })?;
+        ))
+    };
+    // Other I/O errors may be transient and must not hide the card.
+    let text = match file {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            keychain()?.ok_or_else(no_login)?
+        }
+        Err(err) => {
+            let kind = err.kind();
+            bail!(tr!(
+                ".credentials.json nicht lesbar ({kind})",
+                ".credentials.json not readable ({kind})"
+            ));
+        }
+    };
     // Deliberately discard the inner serde error: it could quote parts of the file
     // (including the token) and leak them into the panel.
     let file: CredentialsFile = serde_json::from_str(&text).map_err(|_| {
@@ -202,10 +230,7 @@ fn read_oauth_credentials() -> Result<OAuthCredentials> {
             ".credentials.json not readable"
         ))
     })?;
-    let creds = file.claude_ai_oauth.ok_or(NotConfigured(trs!(
-        "nicht angemeldet (keine Claude-Code-Anmeldung)",
-        "Not signed in (no Claude Code login)"
-    )))?;
+    let creds = file.claude_ai_oauth.ok_or_else(no_login)?;
 
     let now = Utc::now().timestamp_millis();
     // expires_at == 0 means "unknown": let the server decide.
@@ -549,6 +574,50 @@ fn validate_session_key(key: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_file_uses_keychain() {
+        use std::io::ErrorKind;
+
+        let login = r#"{"claudeAiOauth":{"accessToken":"test"}}"#;
+        let missing = || Err(ErrorKind::NotFound.into());
+        let unexpected = || -> Result<Option<String>> { panic!("unexpected Keychain access") };
+        let from_file = oauth_credentials(Ok(login.into()), unexpected).unwrap();
+        let from_keychain = oauth_credentials(missing(), || Ok(Some(login.into()))).unwrap();
+        assert_eq!(from_file.access_token, from_keychain.access_token);
+        let absent = oauth_credentials(missing(), || Ok(None)).err().unwrap();
+        assert!(absent.is::<NotConfigured>());
+        let denied = oauth_credentials(Err(ErrorKind::PermissionDenied.into()), unexpected)
+            .err()
+            .unwrap();
+        assert!(!denied.is::<NotConfigured>());
+    }
+
+    #[test]
+    fn both_oauth_sources_validate_and_hide_credentials() {
+        let missing = || Err(std::io::ErrorKind::NotFound.into());
+        for (json, needs_login) in [
+            (
+                r#"{"claudeAiOauth":{"accessToken":"secret","expiresAt":1}}"#,
+                true,
+            ),
+            (
+                r#"{"claudeAiOauth":{"accessToken":"secret","scopes":["other"]}}"#,
+                true,
+            ),
+            (r#"{"claudeAiOauth":{"expiresAt":"secret"}}"#, false),
+        ] {
+            let file = oauth_credentials(Ok(json.into()), || panic!("unexpected Keychain access"))
+                .err()
+                .unwrap();
+            let keychain = oauth_credentials(missing(), || Ok(Some(json.into())))
+                .err()
+                .unwrap();
+            assert_eq!(format!("{file:#}"), format!("{keychain:#}"));
+            assert!(!format!("{keychain:#}").contains("secret"));
+            assert_eq!(keychain.is::<NeedsLogin>(), needs_login);
+        }
+    }
 
     #[test]
     fn parses_usage() {

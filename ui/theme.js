@@ -1,10 +1,15 @@
-// Color scheme: "system" (matches the taskbar), "light", or "dark".
+// Color scheme: "system" (taskbar or system preference), "light", or "dark".
 // Runs before first paint (loaded without defer) so nothing briefly flashes
 // in the wrong color. The choice is stored in the panel's localStorage.
 //
 // Result is an attribute on the <html> element: data-theme="light" or "dark".
 // style.css only keys off this attribute.
 (function () {
+  // Guess before first paint. The Rust snapshot takes precedence.
+  const ua = navigator.userAgent;
+  document.documentElement.dataset.platform =
+    /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Linux/i.test(ua) ? "linux" : "windows";
+
   const KEY = "manatray.theme";
   const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 
@@ -15,11 +20,11 @@
     const value = localStorage.getItem(KEY);
     if (value === "light" || value === "dark") choice = value;
   } catch {
-    // Storage unavailable: stay on "Match Windows".
+    // Storage unavailable: follow the system.
   }
 
   // Taskbar (from Rust, see main.js applyLook): color and whether it is light.
-  // Until the first message arrives, the Windows app mode applies.
+  // Without a taskbar color, follow prefers-color-scheme.
   let taskbar = null;
 
   function apply() {
@@ -37,7 +42,7 @@
     }
   }
 
-  // Follow immediately when Windows changes its color scheme (only for "Match Windows").
+  // Re-evaluate the system preference while the panel is open.
   systemLight.addEventListener("change", apply);
   apply();
 

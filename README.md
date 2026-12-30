@@ -12,7 +12,9 @@
 </p>
 
 <h3 align="center">How much is left of your Claude, ChatGPT, Gemini … quota – and when does it reset?</h3>
-<p align="center">ManaTray answers that with one glance at the Windows tray.</p>
+<p align="center">ManaTray answers that with one glance at the system tray or macOS menu bar.</p>
+
+**Supported systems:** Windows 10/11 (x64), macOS 13.1 or newer (Apple silicon and Intel) and Linux (x86-64). The macOS and Linux builds are new in 0.3.0 and **experimental**. Neither has been tested by hand on a real machine yet.
 
 > [!IMPORTANT]
 > ### 💧 Checking your quota costs no tokens
@@ -50,18 +52,18 @@
       One line per quota: a dozen providers fit into a small window. Drag the edges to resize; each view remembers its own size.
     </td>
     <td valign="top">
-      <h4>🚀 Starts with Windows</h4>
-      If you like: a switch in the settings, in the tray menu and in the installer. Off by default.
+      <h4>🚀 Start at login</h4>
+      Off by default. Turn it on in the settings, in the tray menu or in the Windows installer.
     </td>
   </tr>
   <tr>
     <td valign="top">
       <h4>📌 Flyout or widget</h4>
-      Opens at the tray like a Windows flyout. Drag it by its title bar anywhere – even onto another monitor – and it stays open there, also after a restart.
+      Open the panel from the tray or pin it to keep it visible.
     </td>
     <td valign="top">
       <h4>🎨 Looks like Windows 11</h4>
-      Takes the color of your taskbar (or forced light/dark), translucent acrylic background, your accent color for highlights.
+      On Windows, the panel uses your taskbar color, acrylic background and accent color. You can also choose light or dark mode.
     </td>
   </tr>
   <tr>
@@ -71,7 +73,7 @@
     </td>
     <td valign="top">
       <h4>🔒 Read-only and local</h4>
-      Only queries usage information. No prompts, no telemetry; keys stay in the Windows Credential Manager. English and German UI.
+      Only queries usage information. No prompts, no telemetry; keys are saved in your system's key store. English and German UI.
     </td>
   </tr>
 </table>
@@ -85,7 +87,7 @@
   </tr>
 </table>
 
-<p align="center"><sub>Screenshots show sample data.</sub></p>
+<p align="center"><sub>Screenshots show the Windows panel with sample data.</sub></p>
 
 > [!NOTE]
 > ManaTray is an unofficial open-source project and is not affiliated with Anthropic, Google, OpenAI, GitHub, Hugging Face or any other provider shown. Names and trademarks belong to their owners. Several of the interfaces used are unofficial and may change or stop working at any time.
@@ -124,7 +126,7 @@
 flowchart LR
     subgraph PC["Your PC"]
         CLI["Official CLIs and their logins<br/>Claude Code · Codex · agy · Grok · Muse"]
-        CM["Windows Credential Manager<br/>API keys you entered"]
+        CM["System key store<br/>API keys you entered"]
         MT(["ManaTray"])
         CLI -- read only --> MT
         CM --> MT
@@ -137,6 +139,10 @@ flowchart LR
 Every provider is queried independently: if one fails, the others keep showing their values. Values refresh every 5 minutes (configurable) or on demand.
 
 ## 📦 Installation
+
+### Windows 10/11 (x64)
+
+Requires WebView2 (preinstalled on current Windows).
 
 1. Download `ManaTray_<version>_x64-setup.exe` from the [Releases](https://github.com/flAMeDev96/ManaTray/releases) page.
 2. Run it. ManaTray installs per user, no administrator rights needed. On the last page you can choose to start it with Windows.
@@ -151,7 +157,18 @@ Every provider is queried independently: if one fails, the others keep showing t
 > [!IMPORTANT]
 > The installer is not code-signed (see the [Code signing policy](CODE_SIGNING.md)), so Edge and Windows SmartScreen may warn you: *More info → Run anyway*. Each release lists the SHA-256 checksum of the installer.
 
-Requirements: Windows 10 or 11 with WebView2 (preinstalled on current Windows).
+### macOS 13.1 or newer (experimental)
+
+1. Download the universal `.dmg` (Apple silicon and Intel) from [Releases](https://github.com/flAMeDev96/ManaTray/releases). Open it and drag ManaTray to *Applications*.
+2. Open ManaTray from *Applications*. The app is ad-hoc signed and not notarized, so macOS blocks the first launch. Go to *System Settings → Privacy & Security → Open Anyway*.
+3. Look for the ring in the menu bar.
+
+### Linux (x86-64, experimental)
+
+Install the `.deb` or `.rpm` from [Releases](https://github.com/flAMeDev96/ManaTray/releases) with your package manager, or make the `.AppImage` executable and run it directly.
+
+- **GNOME** needs the AppIndicator extension for tray icons. If ManaTray detects no tray support, the panel opens as a normal window. Closing it quits ManaTray.
+- **Wayland** leaves window placement to the desktop. The panel may open away from the tray or its last position.
 
 ## 🔧 Setup
 
@@ -159,10 +176,12 @@ Open **Settings → Sign-ins**.
 
 - **Claude, ChatGPT, Antigravity** use the sign-in of their official CLI (Claude Code, Codex CLI, `agy`). If you are not signed in, the *Sign in* button in the provider's row (or in its error message) starts the CLI's own login in a console window and your browser opens.
   Claude Code's access token is short-lived (a few hours) and is renewed by Claude Code whenever you use it. ManaTray never renews it itself, so after a longer break you may need to click *Sign in again*.
+  - **Claude Code on macOS** keeps its login in the Keychain. macOS may ask for permission to read it and may ask again after updates.
+  - **Codex** needs file-based credential storage. If Codex uses a different store, set `cli_auth_credentials_store = "file"` in Codex's `config.toml` (normally `~/.codex/config.toml`) and run `codex login` again.
 - **Grok, Muse Code** work the same way with their CLIs. ManaTray asks the CLI for the quota (`grok usage --json`, `muse usage --json`) and never sees the login itself.
-- **All other providers:** click the provider's row, then *Open key page* (GitHub and Hugging Face: *Create token (pre-filled)*), create a key there and paste it into the field. Keys are stored in the Windows Credential Manager, never in a file.
+- **All other providers:** click the provider's row, then *Open key page* (GitHub and Hugging Face: *Create token (pre-filled)*), create a key there and paste it into the field.
 
-**Flyout and widget.** By default the panel opens at the tray and closes when you click elsewhere. Drag it by its title bar to turn it into a widget: it stays open where you put it – also on another monitor – and reappears there after a restart. The pin button switches back and forth. If that monitor is gone later (e.g. laptop without dock), the panel opens at the tray again.
+**Flyout and widget.** Open the panel from the tray or menu bar. Click elsewhere to hide it. Drag it by its title bar to turn it into a widget: it stays open, and ManaTray remembers its position across restarts, even on another monitor. The pin button switches back and forth. On Linux with Wayland, only the pin button keeps the panel open, and its position is not remembered. If that monitor is gone later (e.g. laptop without dock), the panel opens at the tray again.
 
 **Size and view.** Drag any edge of the panel to resize it. The button with the four lines (or *Settings → View*) switches to the compact view with one line per quota; hover over a line for the details. ManaTray remembers one size for each view.
 
@@ -171,7 +190,13 @@ Open **Settings → Sign-ins**.
 <details>
 <summary><b>Configuration file</b></summary>
 
-`%APPDATA%\ManaTray\config.toml` (tray menu → *Open configuration*). Changes apply after a restart; the language can also be switched in the panel.
+Open `config.toml` from the tray menu (*Open configuration*). Changes apply after a restart. The language can also be switched in the panel.
+
+| System | Settings folder |
+|---|---|
+| Windows | `%APPDATA%\ManaTray` |
+| macOS | `~/Library/Application Support/ManaTray` |
+| Linux | `$XDG_CONFIG_HOME/ManaTray` (default `~/.config/ManaTray`) |
 
 ```toml
 language = "auto"        # "auto", "de" or "en"
@@ -200,13 +225,13 @@ codex_home = 'C:\Users\NAME\.codex-work'   # a second Codex login
 # workspace_id = "…"                       # see: manatray --list-chatgpt-workspaces
 ```
 
-Position, size and view of the panel are stored in `%APPDATA%\ManaTray\panel.json`.
+Position, size and view of the panel are stored in `panel.json` in the same folder.
 </details>
 
 <details>
 <summary><b>Command line</b></summary>
 
-The installer does not add ManaTray to `PATH`; call it as `%LOCALAPPDATA%\ManaTray\manatray.exe`.
+The Windows installer does not add ManaTray to `PATH`; call it as `%LOCALAPPDATA%\ManaTray\manatray.exe`.
 
 ```
 manatray --once                      prints all values once and exits (exit code 1 on errors)
@@ -219,8 +244,8 @@ manatray --version / --help
 
 ## 🔒 Privacy and security
 
-- Login files of other tools (`~/.claude` or `CLAUDE_CONFIG_DIR`, `~/.codex` or `CODEX_HOME`, OpenCode's `auth.json`) are only **read**, never changed. The *Sign in* buttons start the official CLIs, which write their own login files.
-- Keys you enter are stored in the **Windows Credential Manager** and are only sent to the provider they belong to, over HTTPS, without following redirects.
+- Logins of other tools (`~/.claude` or `CLAUDE_CONFIG_DIR`, `~/.codex` or `CODEX_HOME`, OpenCode's `auth.json`) are only **read**, never changed. The *Sign in* buttons start the official CLIs, which manage their own credentials.
+- ManaTray saves keys you enter in **Windows Credential Manager**, **macOS Keychain** or **Secret Service** on Linux (GNOME Keyring or KWallet). It sends each key only to its provider over HTTPS, without following redirects.
 - ManaTray only sends **read requests** to the providers' usage, account and subscription endpoints it needs for the display. It sends no prompts, collects no telemetry and talks to no other servers. Whether a usage query is free of charge is documented by most providers; for ElevenLabs it is not explicitly documented.
 
 > [!WARNING]
@@ -229,7 +254,7 @@ manatray --version / --help
 <details>
 <summary><b>Uninstalling completely</b></summary>
 
-Uninstall via *Settings → Apps*. The program, its shortcuts and the autostart entry are always removed.
+**Windows:** Uninstall via *Settings → Apps*. The program, its shortcuts and the autostart entry are always removed.
 
 Tick **"Also delete settings and saved keys"** in the uninstaller to remove everything else, too: `%APPDATA%\ManaTray` (configuration, panel position), `%LOCALAPPDATA%\io.github.flamedev96.manatray` (panel data) and ManaTray's entries in the Windows Credential Manager. Without the tick they are kept, e.g. for reinstalling. The logins of Claude Code, Codex and the other CLIs are never touched.
 
@@ -238,21 +263,48 @@ Silent uninstall (e.g. winget) keeps the data as well; `uninstall.exe /S /DELETE
 
 ## ✍️ Code signing policy
 
-Release installers are not code-signed. They are built from this repository by GitHub Actions, and each release lists the SHA-256 checksum. The [Code signing policy](CODE_SIGNING.md) explains how to verify a download and contains the privacy policy.
+GitHub Actions builds the release files and lists their checksums in `SHA256SUMS`. See the [Code signing policy](CODE_SIGNING.md) for signing details, download verification and the privacy policy.
 
 ## 🧱 Building from source
 
-Requirements: Rust 1.92 or newer, the Microsoft C++ Build Tools with the Windows SDK, WebView2, and the Tauri CLI:
+Use Rust 1.92 or newer. After installing the dependencies for your system, run `cargo run -- --show` for a development build with the panel open.
+
+**Windows** needs the Microsoft C++ Build Tools with the Windows SDK and WebView2.
 
 ```powershell
 cargo install tauri-cli --version "^2" --locked
-cargo run -- --show                  # development build with the panel open
 .\tools\build-release.ps1            # installer in target\release\bundle\nsis
 ```
 
 `build-release.ps1` removes local file paths (which contain your Windows user name) from the built program and stops if any remain.
 
-Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. GitHub Actions runs them on every push to `main` and every pull request, and builds the installer for version tags (`v*`) as a draft release.
+**macOS** needs the Xcode Command Line Tools and both Rust targets for the universal app and disk image.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo install tauri-cli --version "=2.13.1" --locked
+bash tools/build-release.sh
+```
+
+**Linux** builds all three packages. On Ubuntu 22.04, the release workflow uses these dependencies.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config curl wget file \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libssl-dev \
+  librsvg2-dev libxdo-dev patchelf rpm
+cargo install tauri-cli --version "=2.13.1" --locked
+bash tools/build-release.sh
+```
+
+From **Windows** (PowerShell 7), [tools/cross-check](tools/cross-check/) runs Clippy for macOS and Linux without linking or running the app.
+
+```powershell
+rustup target add aarch64-apple-darwin x86_64-unknown-linux-gnu
+.\tools\cross-check\cross-check.ps1
+```
+
+Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. GitHub Actions runs them on every push to `main` and every pull request, and builds the packages for version tags (`v*`) as a draft release.
 
 <details>
 <summary><b>Regenerating the images</b></summary>

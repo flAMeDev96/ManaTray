@@ -25,7 +25,7 @@ use crate::secrets::{Secret, has_plausible_length, is_header_safe};
 
 const QUOTA_URL: &str = "https://huggingface.co/api/spaces/zero-gpu/quota";
 
-/// The token entered in the panel (Credential Manager).
+/// The token entered in the panel (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "huggingface-token",
     validate: validate_token,
@@ -60,7 +60,7 @@ impl Provider for HuggingFace {
     }
 
     async fn fetch(&self) -> Result<ProviderUsage> {
-        // Credential Manager blocks briefly: run on its own thread (see codex.rs).
+        // Key store access can block: run on its own thread (see codex.rs).
         let Some(token) = tokio::task::spawn_blocking(|| SECRET.load()).await?? else {
             return Err(NotConfigured(trs!(
                 "nicht angemeldet (kein Token eingetragen)",

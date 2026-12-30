@@ -164,9 +164,9 @@ impl UsageCli {
         }
     }
 
-    /// Path of the installed program, if any (only real local .exe files).
+    /// Path of the installed program, if any (only local executables).
     pub fn find(&self) -> Option<PathBuf> {
-        crate::login::find_program(&format!("{}.exe", self.name), &(self.locations)())
+        crate::login::find_program(self.name, &(self.locations)())
     }
 
     pub fn login_command(&self) -> Result<crate::login::LoginCommand> {
@@ -348,10 +348,20 @@ mod tests {
         assert!(!format!("{err:?} {err}").contains("geheim"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn agy_updater_is_off_for_our_calls() {
+        let args = ["-c", r#"echo "$AGY_CLI_DISABLE_AUTO_UPDATE""#];
+        let output =
+            tauri::async_runtime::block_on(run("sh", Path::new("/bin/sh"), &args, TIMEOUT))
+                .unwrap();
+        assert_eq!(output.trim(), "true");
+    }
+
     #[cfg(windows)]
     #[test]
     fn agy_updater_is_off_for_our_calls() {
-        let cmd = crate::login::find_program("cmd.exe", &[]).expect("cmd.exe");
+        let cmd = crate::login::find_program("cmd", &[]).expect("cmd.exe");
         let args = ["/c", "echo %AGY_CLI_DISABLE_AUTO_UPDATE%"];
         let output = tauri::async_runtime::block_on(run("cmd", &cmd, &args, TIMEOUT)).unwrap();
         assert_eq!(output.trim(), "true");

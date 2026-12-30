@@ -44,7 +44,7 @@
 }
 
 /* Light theme. theme.js chooses via data-theme on <html>:
-   "Match Windows" follows the system setting, "Light"/"Dark" force it. */
+   "System" follows the system setting, "Light"/"Dark" force it. */
 :root[data-theme="light"] {
   --bg: #f3f3f3;
   --card: #fbfbfb;
@@ -95,7 +95,7 @@
 }
 .section-title:first-child { margin-top: 0; }
 
-/* Three options side by side (Match Windows / Light / Dark).
+/* Three options side by side (System / Light / Dark).
    `.card.segmented` instead of `.segmented`: two classes are more specific than
    the later `.card` rule, otherwise its padding would win. */
 .card.segmented { display: flex; gap: 4px; padding: 4px; }
@@ -194,6 +194,7 @@ html, body {
   transition: background-color 0.2s ease;
   color: var(--text);
   font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-user-select: none;
   user-select: none;
   overflow: hidden;
 }
@@ -202,7 +203,6 @@ body {
   display: flex;
   flex-direction: column;
 }
-/* Windows 11 draws the border and rounded corners itself (window shadow). */
 
 /* Translucent like Windows flyouts: tinted background only (the Acrylic effect
    sits behind it), cards as a slightly lightened layer. */
@@ -216,6 +216,21 @@ body {
 :root.translucent .auth-row button,
 :root.translucent .empty button { background: var(--layer); border-color: var(--layer-border); }
 :root.translucent .auth input { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+
+/* Windows draws its own frame. Keep the canvas clear outside the rounded body. */
+:root[data-platform="macos"],
+:root[data-platform="linux"] {
+  /* A transparent image prevents body background propagation to the canvas. */
+  background: transparent linear-gradient(transparent, transparent);
+  font-family: system-ui, -apple-system, sans-serif;
+}
+:root[data-platform="macos"] body,
+:root[data-platform="linux"] body {
+  font-family: inherit;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  /* The shared overflow: hidden clips the contents to the rounded corners. */
+}
 
 header {
   display: flex;
@@ -253,6 +268,7 @@ p { margin: 0; }
   color: var(--text);
   cursor: pointer;
 }
+.icon-button[hidden] { display: none; }
 .icon-button:hover { border-color: var(--muted); }
 .icon-button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #refresh.spinning { color: var(--accent); }
@@ -279,6 +295,16 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .view {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text) 35%, transparent) transparent;
+}
+
+/* Older WebKit lacks the standard scrollbar properties. */
+@supports not (scrollbar-width: thin) {
+  .view::-webkit-scrollbar { width: 6px; }
+  .view::-webkit-scrollbar-thumb {
+    background: var(--muted);
+    background: color-mix(in srgb, var(--text) 35%, transparent);
+    border-radius: 3px;
+  }
 }
 
 /* Status list in the sign-in menu */
@@ -474,6 +500,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   background: var(--bg);
   color: var(--text);
   font: inherit;
+  -webkit-user-select: text;
   user-select: text;
 }
 .auth-row {
@@ -685,7 +712,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 /* Unknown value: no room for the word, so a dash plus the hatched bar. */
 .compact #cards .bar.unknown { background-size: 8px 8px; }
 .compact #cards .window:has(.bar.unknown) .percent { font-size: 0; }
-.compact #cards .window:has(.bar.unknown) .percent::after { content: "–" / ""; font-size: 11.5px; }
+.compact #cards .window:has(.bar.unknown) .percent::after { content: "–"; content: "–" / ""; font-size: 11.5px; }
 .compact #cards .no-bar .percent {
   grid-column: 2 / 5;
   overflow: hidden;

@@ -18,7 +18,7 @@ pub fn run() -> i32 {
     crate::i18n::set(crate::i18n::system());
 
     // A running ManaTray would write its settings again.
-    if is_running() {
+    if crate::platform::is_already_running() {
         eprintln!(
             "{}",
             trs!(
@@ -34,6 +34,10 @@ pub fn run() -> i32 {
     for (kind, secret) in crate::providers::SECRETS {
         if let Err(err) = secret.delete() {
             errors.push(format!("{kind}: {err:#}"));
+            // Linux locks all keys together: do not open a dialog for each one.
+            if cfg!(target_os = "linux") && secret.is_paused() {
+                break;
+            }
         }
     }
     if let Some(dir) = crate::config::config_path().parent()
@@ -59,33 +63,6 @@ pub fn run() -> i32 {
     }
 }
 
-/// Is a ManaTray of this user running? The single-instance plugin holds a named
-/// mutex for that: "<identifier from tauri.conf.json>-sim".
-#[cfg(windows)]
-fn is_running() -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    let name: Vec<u16> = "io.github.flamedev96.manatray-sim"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `name` is a valid NUL-terminated string that outlives the call; the
-    // handle is closed right away.
-    unsafe {
-        let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
-        if handle.is_null() {
-            return false;
-        }
-        CloseHandle(handle);
-    }
-    true
-}
-
-#[cfg(not(windows))]
-fn is_running() -> bool {
-    false
-}
-
 /// Files ManaTray creates in its settings folder (".tmp": see `write_atomic`).
 const FILES: [&str; 4] = [
     "config.toml",
@@ -97,7 +74,7 @@ const FILES: [&str; 4] = [
 /// Deletes ManaTray's files and then the folder. Anything else in there (e.g. a
 /// backup the user made) is not ours, so the folder stays in that case.
 fn remove_dir(dir: &Path) -> Result<()> {
-    // Relative if Windows does not report %APPDATA%: do not delete files in
+    // Relative if the system does not report a settings folder: do not delete files in
     // whatever the current folder happens to be.
     if !dir.is_absolute() {
         anyhow::bail!(tr!(

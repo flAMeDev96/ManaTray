@@ -189,7 +189,14 @@ fn sample(state: TrayState, p: &Palette, x: f64, y: f64) -> Option<Rgb> {
 
 /// Icon edge length in pixels for a display scale (1.0 = 100 %): 16, 20, 24, 32 ...
 /// Drawing in exactly this size keeps Windows from scaling (= blurring) the icon.
+/// macOS and Linux always scale the icon to their bar, so they get a larger one.
 pub fn icon_size(scale: f64) -> u32 {
+    if cfg!(target_os = "macos") {
+        return 36; // the menu bar shows 18 points, at double resolution
+    }
+    if cfg!(target_os = "linux") {
+        return 48;
+    }
     if !scale.is_finite() {
         return 16;
     }
@@ -199,7 +206,26 @@ pub fn icon_size(scale: f64) -> u32 {
 /// Renders the icon into an RGBA buffer. Each pixel averages 8 x 8 sample
 /// points ("supersampling"), which gives smooth edges at any size.
 pub fn icon(state: TrayState, size: u32, light_taskbar: bool) -> Image<'static> {
-    Image::new_owned(render(state, size, light_taskbar), size, size)
+    let ring = render(state, size, light_taskbar);
+    if cfg!(target_os = "macos") {
+        // macOS fills the whole height of the menu bar: leave some space around it.
+        let (rgba, size) = with_margin(&ring, size, 4);
+        return Image::new_owned(rgba, size, size);
+    }
+    Image::new_owned(ring, size, size)
+}
+
+/// Copies a square RGBA picture into a larger one with a transparent margin.
+fn with_margin(rgba: &[u8], size: u32, margin: u32) -> (Vec<u8>, u32) {
+    let outer = size + 2 * margin;
+    let mut result = vec![0; (outer * outer * 4) as usize];
+    let line = (size * 4) as usize;
+    // `chunks_exact` walks through the picture line by line.
+    for (y, pixels) in rgba.chunks_exact(line).enumerate() {
+        let start = ((y as u32 + margin) * outer + margin) as usize * 4;
+        result[start..start + line].copy_from_slice(pixels);
+    }
+    (result, outer)
 }
 
 fn render(state: TrayState, size: u32, light_taskbar: bool) -> Vec<u8> {
@@ -336,6 +362,7 @@ mod tests {
             lang: crate::i18n::Lang::De,
             language_setting: "auto".into(),
             app_version: "0.0.0",
+            platform: crate::platform::NAME,
             look: Default::default(),
         }
     }
@@ -394,14 +421,22 @@ mod tests {
     }
 
     #[test]
-    fn icon_sizes_and_pixels() {
-        assert_eq!(icon_size(1.0), 16);
-        assert_eq!(icon_size(1.25), 20);
-        assert_eq!(icon_size(1.5), 24);
-        assert_eq!(icon_size(2.0), 32);
-        assert_eq!(icon_size(f64::NAN), 16);
+    fn margin_keeps_the_picture() {
+        let (rgba, size) = with_margin(&[255; 4], 1, 1);
+        assert_eq!((rgba.len(), size), (36, 3));
+        // Only the pixel in the middle (number 4 of 9) is filled.
+        assert_eq!(rgba.iter().position(|&b| b == 255), Some(16));
+        assert_eq!(rgba.iter().filter(|&&b| b == 255).count(), 4);
+    }
 
-        for size in [16, 20, 24, 32] {
+    #[test]
+    fn icon_sizes_and_pixels() {
+        #[cfg(windows)]
+        for (scale, size) in [(1.0, 16), (1.25, 20), (1.5, 24), (2.0, 32), (f64::NAN, 16)] {
+            assert_eq!(icon_size(scale), size);
+        }
+
+        for size in [16, 20, 24, 32, 36, 48] {
             let pixels = render(TrayState::Quota(0.5), size, false);
             assert_eq!(pixels.len(), (size * size * 4) as usize);
             let at = |x: u32, y: u32| {

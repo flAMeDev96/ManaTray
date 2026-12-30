@@ -48,7 +48,7 @@ const UNIT_HOURS: i64 = 3;
 const UNIT_MONTHS: i64 = 5;
 const UNIT_WEEKS: i64 = 6;
 
-/// API key entered in the sign-in menu (Credential Manager).
+/// API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "zai-api-key",
     validate: validate_key,

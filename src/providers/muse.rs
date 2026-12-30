@@ -13,7 +13,6 @@
 //! API key with every request, and ManaTray only reads.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -39,8 +38,14 @@ impl Default for Muse {
 /// The official installer (dev.meta.ai/install.ps1) puts a `muse.cmd` into
 /// `%LOCALAPPDATA%\Programs\muse`, which starts the real program next to it:
 /// `muse-bin-<version>.exe`. Newest first, because old versions can remain.
+#[cfg(windows)]
 fn locations() -> Vec<PathBuf> {
-    let Some(dir) = dirs::data_local_dir().map(|d| d.join("Programs").join("muse")) else {
+    use std::time::SystemTime;
+
+    let Some(dir) = dirs::data_local_dir()
+        .map(|d| d.join("Programs").join("muse"))
+        .filter(|dir| crate::platform::is_local_path(dir))
+    else {
         return Vec::new();
     };
     let mut found: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
@@ -49,12 +54,17 @@ fn locations() -> Vec<PathBuf> {
         .flatten()
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.starts_with("muse-bin-") && name.ends_with(".exe")
+            name.starts_with("muse-bin-") && crate::platform::is_program(&entry.path())
         })
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
         .collect();
     found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     found.into_iter().map(|(_, path)| path).collect()
+}
+
+#[cfg(unix)]
+fn locations() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 #[async_trait]

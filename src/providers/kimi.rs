@@ -46,7 +46,7 @@ use crate::config::Config;
 use crate::model::{ExtraUsage, ProviderUsage, UsageWindow};
 use crate::secrets::Secret;
 
-/// Kimi Code API key entered in the sign-in menu (Credential Manager).
+/// Kimi Code API key entered in the sign-in menu (key store).
 pub static SECRET: Secret = Secret {
     keyring_user: "kimi-code-api-key",
     validate: validate_key,

@@ -127,6 +127,7 @@ impl Antigravity {
         let cached = self.checked.lock().unwrap().clone();
         if let Some(agy) = cached
             && agy.modified.is_some()
+            && crate::platform::is_program(&agy.path)
             && Installed::at(&agy.path) == agy
         {
             return Ok(agy);
@@ -168,20 +169,23 @@ pub(super) fn login_command() -> Result<crate::login::LoginCommand> {
     ))
 }
 
-/// Candidate agy executables: first the default install directory, then all
-/// folders in PATH. Only absolute paths to local .exe files, so a different
-/// "agy" cannot be launched later.
+/// Only absolute paths to local programs, so a different agy cannot be launched later.
+/// Keep all candidates so an older installation cannot hide a newer one.
 fn candidates() -> Vec<PathBuf> {
-    let mut list: Vec<PathBuf> = dirs::data_local_dir()
-        .map(|local| local.join("agy").join("bin").join("agy.exe"))
+    #[cfg(windows)]
+    let preferred: Vec<_> = dirs::data_local_dir()
+        .map(|local| {
+            local
+                .join("agy")
+                .join("bin")
+                .join(crate::platform::exe_name("agy"))
+        })
         .into_iter()
         .collect();
-    if let Some(paths) = std::env::var_os("PATH") {
-        list.extend(std::env::split_paths(&paths).map(|dir| dir.join("agy.exe")));
-    }
-    list.into_iter()
-        .filter(|p| crate::login::is_local_exe(p))
-        .collect()
+    #[cfg(unix)]
+    let preferred = Vec::new();
+
+    crate::login::program_candidates("agy", &preferred).collect()
 }
 
 /// First agy binary found with a sufficient version.

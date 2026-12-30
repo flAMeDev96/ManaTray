@@ -1,4 +1,4 @@
-# Builds the installer on a version tag (e.g. v0.1.0) and creates a draft
+# Builds all packages on a version tag (e.g. v0.1.0) and creates one draft
 # release. Publishing is done manually on GitHub.
 name: Release
 
@@ -9,38 +9,43 @@ on:
 permissions:
   contents: read
 
+# Never interpolate the tag directly into a script (command injection via
+# tag name). Read and validate it from an environment variable instead.
+env:
+  TAG_NAME: ${{ github.ref_name }}
+
 jobs:
-  build:
-    runs-on: windows-latest
-    permissions:
-      contents: write # only this job may create the draft release
-      actions: read # SignPath reads the uploaded artifact
-    env:
-      # Never interpolate the tag directly into a script (command injection via
-      # tag name); read and validate it from an environment variable instead.
-      TAG_NAME: ${{ github.ref_name }}
+  check:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Check tag and version
+        shell: pwsh
         run: |
-          if ($env:TAG_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid tag: $env:TAG_NAME" }
+          if ($env:TAG_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid tag: $env:TAG_NAME" }
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $tauri = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$cargo" -ne $env:TAG_NAME -or "v$tauri" -ne $env:TAG_NAME) {
+          if ("v$cargo" -cne $env:TAG_NAME -or "v$tauri" -cne $env:TAG_NAME) {
             throw "Tag $env:TAG_NAME does not match Cargo.toml ($cargo) / tauri.conf.json ($tauri)"
           }
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read # SignPath reads the uploaded artifact
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
-
-      # Each check as its own step: in a multi-line step only the exit code of
-      # the last command would count.
       - name: Formatting
         run: cargo fmt --check
 
@@ -50,8 +55,10 @@ jobs:
       - name: Tests
         run: cargo test
 
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "=2.13.1" --locked
+
       - name: Build installer
-        # Same script as locally: strips build paths from the binary.
         run: .\tools\build-release.ps1
 
       # --- Optional: code signing via SignPath (currently not used) -----------------------
@@ -81,24 +88,136 @@ jobs:
           wait-for-completion-timeout-in-seconds: 14400
           output-artifact-directory: target/release/bundle/signed
 
+      - name: Select Windows installer
+        id: installer
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          # Never fall back to an unsigned installer when signing was requested.
+          $dir = if ($env:SIGNPATH_ORGANIZATION_ID) { 'signed' } else { 'nsis' }
+          $files = @(Get-ChildItem "target/release/bundle/$dir" -Filter '*-setup.exe' -File -Recurse)
+          if ($files.Count -ne 1) { throw "Expected exactly one installer in $dir, found: $($files.Count)" }
+          if ($files[0].Name -cne "ManaTray_$($env:TAG_NAME.Substring(1))_x64-setup.exe") {
+            throw "Unexpected installer name for winget: $($files[0].Name)"
+          }
+          "path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-Windows
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+
+  unix:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu, so that the packages also run on older systems. GitHub
+        # removes this image in 2027; then switch to ubuntu-24.04.
+        # Intel Mac as in ci.yml; the app is built for both processor types.
+        os: [ubuntu-22.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config curl wget file \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libssl-dev \
+            librsvg2-dev libxdo-dev patchelf rpm
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+
+      - name: Install macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "=2.13.1" --locked
+
+      - name: Build bundles
+        run: bash tools/build-release.sh artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ runner.os }}
+          path: artifacts/
+          if-no-files-found: error
+
+  release:
+    needs: [windows, unix]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # only this job may create the draft release
+    steps:
+      # Each system in its own folder, so that no build can replace a file of
+      # another one. (Leaves out installer-unsigned, only used by SignPath.)
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: artifacts
+
       - name: Create draft release
+        working-directory: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: |
-          # Signed installer if available, otherwise the unsigned one.
-          $dir = if (Test-Path target\release\bundle\signed) { 'target\release\bundle\signed' } else { 'target\release\bundle\nsis' }
-          $installers = @(Get-ChildItem "$dir\*-setup.exe" -Recurse)
-          if ($installers.Count -ne 1) { throw "Expected exactly one installer in $dir, found: $($installers.Count)" }
-          $installer = $installers[0]
-          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
-          $signed = if ($dir -like '*signed') { 'Signed via SignPath.' } else { 'Not code-signed.' }
-          $notes = @(
-            "SHA-256 ($($installer.Name)): $hash",
-            '',
-            "$signed See the [Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/main/CODE_SIGNING.md)."
-          ) -join "`n"
-          gh release create $env:TAG_NAME $installer.FullName --verify-tag --draft `
-            --repo $env:GITHUB_REPOSITORY `
-            --title "ManaTray $env:TAG_NAME" `
-            --notes $notes
-          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          set -euo pipefail
+          shopt -s failglob
+          mkdir files
+          collect() { # folder, number of files, patterns
+            local dir=$1 count=$2 found=()
+            shift 2
+            cd "$dir"
+            # Unquoted on purpose: the patterns are replaced by the file names.
+            found=($*)
+            if [[ ${#found[@]} -ne $count || $(ls -A | wc -l) -ne $count ]]; then
+              echo "Unexpected files in $dir:" >&2
+              ls -A >&2
+              exit 1
+            fi
+            cp -- "${found[@]}" ../files/
+            cd ..
+          }
+          collect release-Windows 1 '*-setup.exe'
+          collect release-Linux 3 '*.deb' '*.rpm' '*.AppImage'
+          collect release-macOS 2 '*.dmg' '*.app.tar.gz'
+          cd files
+          files=(*)
+          sha256sum -- "${files[@]}" > SHA256SUMS
+
+          windows="Not code-signed."
+          if [[ -n "$SIGNPATH_ORGANIZATION_ID" ]]; then
+            windows="Signed via SignPath."
+          fi
+          {
+            echo "Windows: $windows"
+            echo
+            echo "macOS: Ad-hoc signed, not notarized."
+            echo
+            echo "See the [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/main/CODE_SIGNING.md)."
+            echo
+            echo "### SHA-256"
+            echo
+            echo '```text'
+            cat SHA256SUMS
+            echo '```'
+          } > ../../notes.md
+
+          gh release create "$TAG_NAME" "${files[@]}" SHA256SUMS --verify-tag --draft \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ManaTray $TAG_NAME" \
+            --notes-file ../../notes.md
