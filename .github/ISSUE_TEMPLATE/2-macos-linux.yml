@@ -1,0 +1,41 @@
+name: Experience on macOS or Linux
+description: You tried the experimental version? Tell me what works and what does not. (Deutsch ist auch in Ordnung.)
+title: "[macOS/Linux] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you, this helps a lot! Short answers are fine, also if everything worked.
+        **Never post API keys, tokens, cookies or login files.**
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: "macOS: version and Apple silicon or Intel. Linux: distribution, desktop, Wayland or X11."
+      placeholder: e.g. Ubuntu 24.04, GNOME, Wayland
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Which file did you use?
+      options: [.dmg, .app.tar.gz, .deb, .rpm, .AppImage, built from source]
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works?
+      description: Leave out what you did not try.
+      options:
+        - label: Installation and first start
+        - label: Icon in the tray or menu bar
+        - label: Clicking the icon opens and closes the panel
+        - label: Pinning, moving and resizing the panel
+        - label: Signing in with the button of a provider
+        - label: Saving a key, still there after a restart
+        - label: Start at login
+  - type: textarea
+    id: notes
+    attributes:
+      label: What does not work or looks odd?

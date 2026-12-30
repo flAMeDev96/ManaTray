@@ -23,7 +23,7 @@
   <tr><td>Linux (x86-64)</td><td><a href="https://github.com/flAMeDev96/ManaTray/releases/latest">.deb, .rpm, .AppImage</a></td><td>🧪 experimental</td></tr>
 </table>
 
-The macOS and Linux versions are new in 0.3.0. Automated tests start the built app on both systems, but nobody has used them day to day yet. If you try one, please [tell me how it went](https://github.com/flAMeDev96/ManaTray/issues) (never post keys, tokens or login files).
+The macOS and Linux versions are new in 0.3.0. Automated tests start the built app on both systems, but nobody has used them day to day yet. If you try one, please [tell me how it went](https://github.com/flAMeDev96/ManaTray/issues/new/choose) (never post keys, tokens or login files).
 
 > [!IMPORTANT]
 > ### 💧 Checking your quota costs no tokens
@@ -127,7 +127,7 @@ The macOS and Linux versions are new in 0.3.0. Automated tests start the built a
 | **OpenRouter** | key limit, free requests per day; balance with a management key | API key | 🧪 |
 | **DeepSeek API** | balance | API key | 🧪 |
 
-✅ tested with a real account · 🧪 experimental: built from the provider's documentation (Kimi Code: from the vendor's own open-source CLI; Grok and Muse Code: from the output described by other open-source tools) and tested with sample responses, not yet with a real account. Feedback is welcome – but **never post API keys, tokens or login files in issues.**
+✅ tested with a real account · 🧪 experimental: built from the provider's documentation (Kimi Code: from the vendor's own open-source CLI; Grok and Muse Code: from the output described by other open-source tools) and tested with sample responses, not yet with a real account. [Feedback is welcome](.github/CONTRIBUTING.md) – but **never post API keys, tokens or login files in issues.**
 
 ## 🔄 How it works
 

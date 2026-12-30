@@ -1,0 +1,47 @@
+name: Bug report
+description: Something does not work as it should. (Deutsch ist auch in Ordnung.)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never post API keys, tokens, cookies or login files**, also not in screenshots."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect?
+      description: Steps to reproduce it and screenshots help a lot.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows 11, Windows 10, macOS (Apple silicon), macOS (Intel), Linux]
+    validations:
+      required: true
+  - type: input
+    id: details
+    attributes:
+      label: System details
+      description: "Version of the system. On Linux also the distribution, the desktop, and Wayland or X11."
+      placeholder: e.g. Fedora 43, KDE, Wayland
+  - type: input
+    id: version
+    attributes:
+      label: ManaTray version
+      description: Shown at the bottom of the settings.
+      placeholder: e.g. 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider
+      description: If only one provider is affected.
+      placeholder: e.g. Claude
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of "manatray --once"
+      description: Optional, useful for wrong or missing values. Please read through it before you post it.
+      render: text

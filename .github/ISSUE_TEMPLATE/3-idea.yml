@@ -1,0 +1,23 @@
+name: Idea or new provider
+description: Suggest a feature or a provider. (Deutsch ist auch in Ordnung.)
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like, and what for?
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: "For a new provider: where does the quota come from?"
+      description: |
+        Link to the documentation of the usage endpoint or to the command of the official CLI.
+        ManaTray only uses sources that can be read without using up quota.
+  - type: checkboxes
+    id: test
+    attributes:
+      label: Testing
+      options:
+        - label: I have an account with this provider and could try a test version
