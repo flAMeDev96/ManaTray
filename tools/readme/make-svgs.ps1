@@ -73,7 +73,7 @@ $banner = @"
     <circle class="spark" cx="300" cy="200" r="2" fill="#7ff0ff" style="animation-delay:0.4s"/>
   </g>
   <text x="466" y="140" class="title">ManaTray</text>
-  <text x="470" y="186" class="tag">Your AI quota at a glance – right in the Windows tray</text>
+  <text x="470" y="186" class="tag">Your AI quota at a glance – right in your system tray</text>
 $barSvg
 </svg>
 "@

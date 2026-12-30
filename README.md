@@ -1,11 +1,13 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="ManaTray – your AI quota at a glance, right in the Windows tray" width="100%">
+  <img src="docs/banner.svg" alt="ManaTray – your AI quota at a glance, right in your system tray" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/flAMeDev96/ManaTray/releases"><img alt="Release" src="https://img.shields.io/github/v/release/flAMeDev96/ManaTray?include_prereleases&label=release&color=35d6ee"></a>
+  <a href="https://github.com/flAMeDev96/ManaTray/releases"><img alt="Release" src="https://img.shields.io/github/v/release/flAMeDev96/ManaTray?label=release&color=35d6ee"></a>
   <a href="https://github.com/flAMeDev96/ManaTray/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/flAMeDev96/ManaTray/ci.yml?branch=main&label=CI"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
+  <img alt="macOS 13.1 or newer, experimental" src="https://img.shields.io/badge/macOS-experimental-555?logo=apple&logoColor=white">
+  <img alt="Linux x86-64, experimental" src="https://img.shields.io/badge/Linux-experimental-555?logo=linux&logoColor=white">
   <img alt="Built with Tauri and Rust" src="https://img.shields.io/badge/Tauri%20%2B%20Rust-b7410e?logo=rust&logoColor=white">
   <img alt="English and German" src="https://img.shields.io/badge/UI-English%20%7C%20Deutsch-555">
   <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-6e57d2"></a>
@@ -14,7 +16,14 @@
 <h3 align="center">How much is left of your Claude, ChatGPT, Gemini … quota – and when does it reset?</h3>
 <p align="center">ManaTray answers that with one glance at the system tray or macOS menu bar.</p>
 
-**Supported systems:** Windows 10/11 (x64), macOS 13.1 or newer (Apple silicon and Intel) and Linux (x86-64). The macOS and Linux builds are new in 0.3.0 and **experimental**. Neither has been tested by hand on a real machine yet.
+<table align="center">
+  <tr><th>System</th><th>Download</th><th>Status</th></tr>
+  <tr><td>Windows 10/11 (x64)</td><td><a href="https://github.com/flAMeDev96/ManaTray/releases/latest">Installer (.exe)</a></td><td>✅ stable</td></tr>
+  <tr><td>macOS 13.1 or newer (Apple silicon, Intel)</td><td><a href="https://github.com/flAMeDev96/ManaTray/releases/latest">Disk image (.dmg)</a></td><td>🧪 experimental</td></tr>
+  <tr><td>Linux (x86-64)</td><td><a href="https://github.com/flAMeDev96/ManaTray/releases/latest">.deb, .rpm, .AppImage</a></td><td>🧪 experimental</td></tr>
+</table>
+
+The macOS and Linux versions are new in 0.3.0. Automated tests start the built app on both systems, but nobody has used them day to day yet. If you try one, please [tell me how it went](https://github.com/flAMeDev96/ManaTray/issues) (never post keys, tokens or login files).
 
 > [!IMPORTANT]
 > ### 💧 Checking your quota costs no tokens
@@ -221,7 +230,7 @@ name = "Personal"
 
 [[providers.chatgpt.accounts]]
 name = "Work"
-codex_home = 'C:\Users\NAME\.codex-work'   # a second Codex login
+codex_home = ".codex-work"                 # a second Codex login, folder in your home directory
 # workspace_id = "…"                       # see: manatray --list-chatgpt-workspaces
 ```
 

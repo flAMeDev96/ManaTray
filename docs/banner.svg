@@ -27,7 +27,7 @@
     <circle class="spark" cx="300" cy="200" r="2" fill="#7ff0ff" style="animation-delay:0.4s"/>
   </g>
   <text x="466" y="140" class="title">ManaTray</text>
-  <text x="470" y="186" class="tag">Your AI quota at a glance – right in the Windows tray</text>
+  <text x="470" y="186" class="tag">Your AI quota at a glance – right in your system tray</text>
   <g class="bar" style="animation-delay:0.6s">
     <text x="470" y="249" class="label">Claude</text>
     <rect x="570" y="236" width="380" height="14" rx="7" fill="#ffffff14"/>
