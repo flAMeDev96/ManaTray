@@ -8,12 +8,6 @@ ManaTray is a small project, and everyone is welcome here: beginners and experts
 - criticize code and ideas, not people,
 - accept that the maintainer may say no to a suggestion.
 
-**Not accepted**
-
-- insults, harassment, threats or discrimination of any kind,
-- publishing private information about others,
-- spam and advertising.
-
 This applies to issues, pull requests and everything else in this repository.
 
 ## If something goes wrong
