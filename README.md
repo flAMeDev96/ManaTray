@@ -253,6 +253,8 @@ manatray --version / --help
 
 ## 🔒 Privacy and security
 
+The full [privacy policy](PRIVACY.md) lists what ManaTray reads, stores and sends. In short:
+
 - Logins of other tools (`~/.claude` or `CLAUDE_CONFIG_DIR`, `~/.codex` or `CODEX_HOME`, OpenCode's `auth.json`) are only **read**, never changed. The *Sign in* buttons start the official CLIs, which manage their own credentials.
 - ManaTray saves keys you enter in **Windows Credential Manager**, **macOS Keychain** or **Secret Service** on Linux (GNOME Keyring or KWallet). It sends each key only to its provider over HTTPS, without following redirects.
 - ManaTray only sends **read requests** to the providers' usage, account and subscription endpoints it needs for the display. It sends no prompts, collects no telemetry and talks to no other servers. Whether a usage query is free of charge is documented by most providers; for ElevenLabs it is not explicitly documented.
@@ -272,7 +274,7 @@ Silent uninstall (e.g. winget) keeps the data as well; `uninstall.exe /S /DELETE
 
 ## ✍️ Code signing policy
 
-GitHub Actions builds the release files and lists their checksums in `SHA256SUMS`. See the [Code signing policy](CODE_SIGNING.md) for signing details, download verification and the privacy policy.
+GitHub Actions builds the release files and lists their checksums in `SHA256SUMS`. See the [Code signing policy](CODE_SIGNING.md) for signing details and download verification.
 
 ## 🧱 Building from source
 

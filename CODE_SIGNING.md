@@ -31,15 +31,7 @@ ManaTray is maintained by a single person.
 
 ## Privacy policy
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-
-In detail:
-
-- ManaTray only contacts the providers whose usage it displays: the services you are signed in to on this computer (Claude, ChatGPT, Antigravity, Grok, Muse Code, OpenCode) or whose key you enter (all others). It finds existing logins by itself and asks these providers right after the start and then at the configured interval (5 minutes by default). It sends read-only requests to their usage, account and subscription endpoints and transmits only the credentials needed for that request.
-- Every provider can be turned off in the configuration (`enabled = false`).
-- No telemetry, no analytics, no update checks, no other servers.
-- Keys you enter are stored in Windows Credential Manager, macOS Keychain or Linux Secret Service (GNOME Keyring or KWallet). Logins of other tools are only read, never changed.
-- The data you send to a provider is subject to that provider's own privacy policy.
+See the [privacy policy](PRIVACY.md): which logins and keys ManaTray uses, where it stores them and which providers it asks. It sends no telemetry.
 
 ## Uninstalling
 

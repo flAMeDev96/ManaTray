@@ -83,6 +83,7 @@ PublisherSupportUrl: https://github.com/$repo/issues
 Author: flAMeDev96
 PackageName: ManaTray
 PackageUrl: https://github.com/$repo
+PrivacyUrl: https://github.com/$repo/blob/main/PRIVACY.md
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/$repo/blob/main/LICENSE
 ShortDescription: Tray app that shows the remaining quota of your AI subscriptions.
